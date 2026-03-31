@@ -27,7 +27,7 @@ export class ProxyController {
     @Body() body: any,
   ): Promise<ApiResponse> {
     const result = await this.service.executeByConnection(connectionId, { ...(body as any), path: body.path });
-    return successResponse(result);
+    return (result);
   }
 
   @Post('endpoint/:endpointId')
@@ -37,7 +37,7 @@ export class ProxyController {
     @Body() body: any,
   ): Promise<ApiResponse> {
     const result = await this.service.executeByEndpoint(endpointId, body);
-    return successResponse(result);
+    return (result);
   }
 
   @Post('test/:type/:id')

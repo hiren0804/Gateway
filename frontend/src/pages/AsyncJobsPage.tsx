@@ -29,7 +29,7 @@ const asyncApi = {
   getJob: (jobId: string) =>
     api.get<AsyncJob>(`/proxy/async/job/${jobId}`).then(r => r.data),
   listJobs: (targetId?: string) =>
-    api.get<AsyncJob[]>('/proxy/async/jobs', { params: targetId ? { targetId } : {} }).then(r => r.data),
+    api.get<AsyncJob[]>('/proxy/async/jobs', { params: targetId ? { targetId } : {} }).then(r => r.data!.data!),
 };
 
 // ── Status badge ─────────────────────────────────────────────────────────────

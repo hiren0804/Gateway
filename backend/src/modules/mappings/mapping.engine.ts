@@ -140,14 +140,19 @@ export class MappingEngine {
         }
         return items.map((item) => MappingEngine.transform(item, mappings));
     }
-
     static schemaTransform(input: unknown, schema: SchemaDefinition | null): AnyRecord {
         const base = MappingEngine.initializeFromInput(input);
         if (!MappingEngine.isValidSchema(schema)) return base;
 
         const output: AnyRecord = {};
         const sourcesToRemove = new Set<string>();
-        const rawInput = MappingEngine.getRawInput(input, base);
+        let rawInput = MappingEngine.getRawInput(input, base);
+
+        // ✅ Fix: remap source paths to match actual data structure
+        // Find what top-level keys the schema sources expect vs what rawInput actually has
+        rawInput = MappingEngine.remapInputKeys(rawInput, schema!);
+
+        console.log('[schemaTransform] remapped rawInput:', JSON.stringify(rawInput)?.slice(0, 500));
 
         for (const [targetPath, prop] of Object.entries(schema!.properties ?? {})) {
             if (MappingEngine.skipInvalidProperty(prop, targetPath)) continue;
@@ -171,6 +176,42 @@ export class MappingEngine {
         return output;
     }
 
+    // ✅ Detects key mismatches and remaps them
+    // e.g. schema expects "user.id" but rawInput has "data.id" → remap data→user
+    private static remapInputKeys(rawInput: AnyRecord, schema: SchemaDefinition): AnyRecord {
+        // Collect all top-level source keys the schema expects
+        const expectedTopKeys = new Set<string>();
+        for (const prop of Object.values(schema.properties ?? {})) {
+            if (prop?.source) {
+                const topKey = prop.source.split('.')[0].replace('[]', '');
+                if (topKey) expectedTopKeys.add(topKey);
+            }
+        }
+
+        const actualKeys = new Set(Object.keys(rawInput));
+        const result = { ...rawInput };
+
+        for (const expectedKey of expectedTopKeys) {
+            if (!actualKeys.has(expectedKey)) {
+                // This expected key doesn't exist in rawInput
+                // Find a key in rawInput that holds an object and could be the match
+                for (const actualKey of actualKeys) {
+                    if (
+                        typeof rawInput[actualKey] === 'object' &&
+                        rawInput[actualKey] !== null &&
+                        !Array.isArray(rawInput[actualKey]) &&
+                        !expectedTopKeys.has(actualKey) // not already a known key
+                    ) {
+                        console.log(`[MappingEngine] Remapping "${actualKey}" → "${expectedKey}"`);
+                        result[expectedKey] = rawInput[actualKey];
+                        break;
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
     static schemaTransformArray(
         items: unknown[],
         schema: SchemaDefinition | null
@@ -213,7 +254,6 @@ export class MappingEngine {
             strictMode: profile.strictMode ?? true,
         });
     }
-
     static applyProfileTransform(
         externalData: any,
         fieldMappings: FieldMapping[],
@@ -226,59 +266,106 @@ export class MappingEngine {
         const {
             strictMode = false,
             responseRootPath,
-            myResponseRootPath = undefined  // Changed default to undefined
+            myResponseRootPath = undefined
         } = profileConfig;
 
+        // ✅ Strips the collection prefix: "users[].visitor.name" → "visitor.name"
+        // But also handles "users[].name" → "name" (flat field, no sub-nesting)
+        const stripArrayPrefix = (path: string): string => {
+            if (!path) return '';
+            // Match "anything[]." at the start and return everything after
+            const match = path.match(/^[^[]+\[\]\.(.+)$/);
+            if (match) return match[1];
+            // If path is just "something[]" with no sub-field
+            if (/^[^[]+\[\]$/.test(path)) return '';
+            return path;
+        };
+
+        // ✅ Determine root - auto-detect array under any top-level key
         let root = externalData;
         if (responseRootPath) {
             root = MappingEngine.getNestedValue(externalData, responseRootPath);
         } else if (Array.isArray(externalData?.data)) {
             root = externalData.data;
-        } else if (externalData?.data && typeof externalData.data === "object" && !Array.isArray(externalData.data)) {
-            // Only use externalData.data if it looks like a wrapper
-            root = externalData.data;
+        } else if (!Array.isArray(externalData)) {
+            // Auto-find the first array in top-level keys (handles "users", "items", etc.)
+            const firstArrayKey = Object.keys(externalData || {}).find(k => Array.isArray(externalData[k]));
+            if (firstArrayKey) root = externalData[firstArrayKey];
         }
 
         if (root == null) {
-            console.warn('[MappingEngine] Root data is null/empty after path extraction. Check responseRootPath:', responseRootPath);
+            console.warn('[MappingEngine] Root data is null/empty. Check responseRootPath:', responseRootPath);
             return null;
         }
 
         const mappings = [...fieldMappings].sort((a, b) => a.order - b.order);
 
         if (mappings.length === 0) {
-            console.log('[MappingEngine] No field mappings, returning raw root data');
             return root;
         }
 
-        const allowedFullPaths = new Set(mappings.map(m => m.myField));
+        // ✅ Pre-compute stripped paths once
+        const normalizedMappings = mappings.map(fm => {
+            const strippedSource = stripArrayPrefix(fm.sourceField || '');
+            const strippedTarget = stripArrayPrefix(fm.myField || '');
+
+            console.log(`[Mapping] "${fm.sourceField}" → stripped source: "${strippedSource}"`);
+            console.log(`[Mapping] "${fm.myField}" → stripped target: "${strippedTarget}"`);
+
+            return {
+                ...fm,
+                strippedSource,
+                strippedTarget,
+            };
+        });
+
+        const allowedFullPaths = new Set(normalizedMappings.map(m => m.strippedTarget).filter(Boolean));
 
         const mapRow = (row: any): any => {
-            const result = safeClone(row);
-            for (const fm of mappings) {
-                const sourceFieldNorm = fm.sourceField || '';
-                const targetFieldNorm = fm.myField;
-                const rawValue = sourceFieldNorm ? MappingEngine.getNestedValue(row, sourceFieldNorm) : undefined;
+            const result: any = {};
+
+            for (const fm of normalizedMappings) {
+                const { strippedSource, strippedTarget } = fm;
+
+                if (!strippedTarget) continue;
+
+                // ✅ Read from flat source field (e.g., "name", "email", "id")
+                const rawValue = strippedSource
+                    ? MappingEngine.getNestedValue(row, strippedSource)
+                    : undefined;
+                // console.log('strippedSource:', JSON.stringify(strippedSource));
+                // console.log('strippedTarget:', JSON.stringify(strippedTarget));
+                // console.log('rawValue:', JSON.stringify(rawValue));
+
+
+                console.log(`[Row] Read "${strippedSource}" = ${JSON.stringify(rawValue)} → Write to "${strippedTarget}"`);
+
                 let transformed = rawValue;
 
-                if (fm.transform && fm.transform !== TransformType.DIRECT && fm.transform !== TransformType.RENAME) {
+                if (
+                    fm.transform &&
+                    fm.transform !== TransformType.DIRECT &&
+                    fm.transform !== TransformType.RENAME
+                ) {
                     transformed = resolveTransform(rawValue, fm.transform, fm.transformConfig, row);
                 } else {
                     transformed = rawValue ?? fm.defaultValue ?? null;
                 }
 
                 if (fm.required && (transformed == null || transformed === '')) {
-                    throw new Error(`Required field "${fm.myField}" is missing`);
+                    throw new Error(`Required field "${fm.myField}" is missing or empty`);
                 }
 
-                MappingEngine.setNestedValue(result, targetFieldNorm, transformed);
+                // ✅ Write to nested target (e.g., "visitor.name" creates { visitor: { name: ... } })
+                MappingEngine.setNestedValue(result, strippedTarget, transformed);
             }
+
+            console.log(`[Row] Final result:`, JSON.stringify(result));
 
             return strictMode ? MappingEngine.applyStrictFilter(result, allowedFullPaths) : result;
         };
 
         const mappedData = Array.isArray(root) ? root.map(mapRow) : mapRow(root);
-        console.log("mapped", mappedData);
 
         if (myResponseRootPath) {
             const finalResult: any = {};
@@ -289,20 +376,25 @@ export class MappingEngine {
         return mappedData;
     }
 
-    private static applyStrictFilter(data: any, allowedFields: Set<string>): any {
+    private static applyStrictFilter(data: any, allowedPaths: Set<string>): any {
         if (Array.isArray(data)) {
-            return data.map(item => MappingEngine.applyStrictFilter(item, allowedFields));
+            return data.map(item => MappingEngine.applyStrictFilter(item, allowedPaths));
         }
         if (data == null || typeof data !== 'object') {
             return data;
         }
-        const filtered: Record<string, any> = {};
-        Object.keys(data).forEach(key => {
-            if (allowedFields.has(key)) {
-                filtered[key] = data[key];
+
+        const result: any = {};
+
+        for (const path of allowedPaths) {
+            if (!path) continue;
+            const value = _.get(data, path);
+            if (value !== undefined) {
+                _.set(result, path, value);
             }
-        });
-        return filtered;
+        }
+
+        return result;
     }
 
     private static isValidMappings(mappings: EntityFieldMapping[]): boolean {

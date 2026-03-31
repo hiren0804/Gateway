@@ -1,5 +1,4 @@
-import axios from 'axios';
-
+import axios  from 'axios';
 export const api = axios.create({ baseURL: 'http://localhost:3001/api' });
 
 // Add a centralized response interceptor for better error handling and scalability
@@ -152,7 +151,7 @@ export const proxyApi = {
   executeRaw: (connectionId: string, opts: any) =>
     api.post(`/proxy/connection/${connectionId}`, opts).then(r => r.data!.data!),
   executeEndpoint: (endpointId: string, opts: any = {}) =>
-    api.post(`/proxy/endpoint/${endpointId}`, opts).then(r => r.data!.data!),
+    api.post(`/proxy/endpoint/${endpointId}`, opts).then(r => r.data!),
   test: (type: string, id: string, opts: any = {}) =>
     api.post(`/proxy/test/${type}/${id}`, opts).then(r => r.data!.data!),
   logs: (profileId?: string) =>

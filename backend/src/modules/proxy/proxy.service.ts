@@ -202,6 +202,7 @@ export class ProxyService {
     let logUrl: string;
     let logMethod: string;
     let mappingError: string | null = null;
+    let response: any;
 
     if (conn.type === ConnectionType.DATABASE) {
       logMethod = 'QUERY';
@@ -257,7 +258,7 @@ export class ProxyService {
       }
 
       try {
-        const response = await axios.request(requestConfig);
+        response = await axios.request(requestConfig);
         externalData = response.data;
         externalStatus = response.status;
       } catch (err: any) {
@@ -271,7 +272,6 @@ export class ProxyService {
     }
 
     console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
-    console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
     console.log('DEBUG [ProxyService]: externalData keys:', Object.keys(externalData || {}));
 
     if (options.rawResponse || options.skipMapping) {
@@ -284,8 +284,12 @@ export class ProxyService {
 
     let mappedData: any;
     try {
-      mappedData = MappingEngine.applyProfileTransform(externalData, profile.fieldMappings || []);
-      console.log('DEBUG [ProxyService]: mappedData keys:', Object.keys(mappedData || {}));
+      mappedData = MappingEngine.applyProfileTransform(externalData, profile.fieldMappings || [], {
+        strictMode: profile.strictMode ?? true,
+        responseRootPath: profile.responseRootPath,
+        myResponseRootPath: profile.myResponseRootPath,
+      });
+      console.log(`[ProxyService] Profile "${profile.name}" result:`, JSON.stringify(mappedData)?.slice(0, 300));
     } catch (err) {
       mappingError = err.message;
       mappedData = externalData; // Fallback to raw on error
@@ -298,15 +302,10 @@ export class ProxyService {
     }).catch(e => this.logger.error('Failed to save mapping log', e));
 
     return {
-      data: mappedData ?? externalData,
-      profile: profile.name,
-      source: source.name,
-      externalStatus,
-      latencyMs,
-      ...(mappingError && { mappingError }),
-      raw: externalData,
-      mapped: mappedData,
-      rowCount: Array.isArray(externalData) ? externalData.length : undefined,
+      success: response.status >= 200 && response.status < 400,
+      data: mappedData,
+      message: response.status >= 200 && response.status < 400 ? 'Success' : `Error: ${response.status}`
+
     };
   }
 
@@ -325,10 +324,11 @@ export class ProxyService {
         data: options.body,
         timeout: 15000,
       });
+      const success = response.status >= 200 && response.status < 400;
       return {
-        status: response.status,
-        latencyMs: Date.now() - startTime,
+        success,
         data: response.data,
+        message: success ? 'Success' : `Error: ${response.status}`
       };
     } catch (err) {
       throw new BadRequestException(`Proxy error: ${err.message}`);
@@ -409,12 +409,9 @@ export class ProxyService {
       }).catch(e => this.logger.error('Endpoint DB success log failed', e));
 
       return {
-        endpoint: endpoint.name,
-        externalStatus: 200,
-        latencyMs,
-        raw: rows,
-        mapped: mappedData,
-        rowCount: rows.length,
+        success: true,
+        data: mappedData,
+        message: 'Success'
       };
     }
 
@@ -451,19 +448,17 @@ export class ProxyService {
         const schema = typeof endpoint.responseSchema === 'string'
           ? JSON.parse(endpoint.responseSchema)
           : endpoint.responseSchema;
-        // console.log("schema", schema)
+        console.log("schema", schema)
         mappedData = Array.isArray(externalData)
           ? MappingEngine.schemaTransformArray(externalData, schema)
           : MappingEngine.schemaTransform(externalData, schema);
       }
-      // console.log("MD", mappedData)
+      console.log("MD", mappedData)
 
       return {
-        endpoint: endpoint.name,
-        externalStatus: response.status,
-        latencyMs,
-        raw: externalData,
-        mapped: mappedData,
+        success: response.status >= 200 && response.status < 400,
+        data: mappedData,
+        message: response.status >= 200 && response.status < 400 ? 'Success' : `Error: ${response.status}`
       };
     } catch (err: any) {
       const latencyMs = Date.now() - startTime;
@@ -503,23 +498,18 @@ export class ProxyService {
         default:
           throw new BadRequestException(`Unknown test type: ${type}`);
       }
+      const success = (result.externalStatus >= 200 && result.externalStatus < 400) && !result?.mappingError;
       return {
-        success: (result.externalStatus >= 200 && result.externalStatus < 400) && !result?.mappingError,
-        status: result.externalStatus || 200,
-        latencyMs: Math.round(result.latencyMs || (performance.now() - startTime)),
+        success,
         data: result.mapped || result.raw || result.data,
-        ...(result.profile && { profile: result.profile }),
-        ...(result.endpoint && { endpoint: result.endpoint }),
-        ...(result.source && { source: result.source }),
+        message: success ? 'Success' : (result.mappingError || `Status: ${result.externalStatus}`)
       };
     } catch (err: any) {
       const latencyMs = Math.round(performance.now() - startTime);
       return {
         success: false,
-        status: 0,
-        latencyMs,
-        error: err.message,
         data: null,
+        message: err.message
       };
     }
   }

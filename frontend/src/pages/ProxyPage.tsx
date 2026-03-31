@@ -100,7 +100,7 @@ export default function ProxyPage() {
           headers: parseJSON(extraHeaders),
           skipMapping,
         });
-        console.log("res", res);
+        console.log("res from profile", res);
 
       } else if (mode === "endpoint") {
         if (!endpointId) {
@@ -113,6 +113,8 @@ export default function ProxyPage() {
           body: parseJSON(body),
           headers: parseJSON(extraHeaders),
         });
+        console.log("res fromendpoint", res);
+
         // console.log("res frontend", res);
       } else if (mode === "raw") {
         if (!connectionId) {
@@ -403,7 +405,7 @@ export default function ProxyPage() {
                         onChange={(e) => setConnectionId(e.target.value)}
                       >
                         <option value="">Select connection</option>
-                        {connections.map((c) => (
+                        {connections?.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.name}
                           </option>
