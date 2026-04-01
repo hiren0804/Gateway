@@ -1,14 +1,12 @@
 import { Injectable, } from '@nestjs/common';
-import { Repository } from 'typeorm';
 import axios, { AxiosRequestConfig } from 'axios';
 import { ConnectionRegistryService } from '../database/connection-registry.service';
 import { DatabaseExecutorService } from '../database/database-executor.service';
 import { ConnectionsService } from '../connections/connections.service';
-import { ProxyLog } from './proxy-log.entity';
-import { Connection, ConnectionType } from '../connections/connection.entity';
-import type { MappingProfile } from '../mappings/mapping-profile.entity';
 import { MappingEngine } from '../mappings/mapping.engine';
-import { InjectRepository } from '@nestjs/typeorm';
+import type { AuthDecision } from './proxy-auth.middleware';
+import { Connection, MappingProfile, ProxyLog } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
 
 export interface ProxyExecutionResult {
   externalStatus: number;
@@ -43,8 +41,7 @@ export class ProxyExecutionEngine {
     private readonly dbExecutor: DatabaseExecutorService,
     private readonly dbRegistry: ConnectionRegistryService,
     private readonly connectionsService: ConnectionsService,
-    @InjectRepository(ProxyLog)
-    private logRepo: Repository<ProxyLog>,
+    private readonly prisma: PrismaService,
   ) { }
 
   async execute(
@@ -62,7 +59,7 @@ export class ProxyExecutionEngine {
     let mappingError: string | null = null;
 
     try {
-      if (connection.type === ConnectionType.DATABASE) {
+      if (connection.type === "database") {
         if (!config.dbQuery) {
           throw new Error('dbQuery required for database proxy');
         }
@@ -83,11 +80,11 @@ export class ProxyExecutionEngine {
         logMethod = config.method;
         logUrl = config.url;
 
-        const headers = this.connectionsService.buildHeaders(connection);
+        const { headers: authHeaders, decisions } = this.connectionsService.buildHeaders(connection, config.headers || {});
         const requestConfig: AxiosRequestConfig = {
           method: config.method,
           url: config.url,
-          headers: { ...headers, ...config.headers },
+          headers: authHeaders,
           params: config.params,
           data: config.data,
           timeout: 15000,
@@ -103,7 +100,10 @@ export class ProxyExecutionEngine {
       if (!skipMapping) {
         if (mappingProfile) {
           try {
-            mappedData = MappingEngine.applyProfileTransform(externalData, mappingProfile.fieldMappings || []);
+            const fieldMappings = await this.prisma.fieldMapping.findMany({
+              where: { profileId: mappingProfile.id },
+            });
+            mappedData = MappingEngine.applyProfileTransform(externalData, fieldMappings || []);
           } catch (err: any) {
             mappingError = err.message;
             mappedData = externalData; // fallback
@@ -153,7 +153,18 @@ export class ProxyExecutionEngine {
   }
 
   private async saveLog(data: Partial<ProxyLog>) {
-    await this.logRepo.save(this.logRepo.create(data as ProxyLog));
+    const validData = {
+      ...(data.profileId && { profileId: data.profileId }),
+      ...(data.endpointId && { endpointId: data.endpointId }),
+      ...(data.url && { url: data.url }),
+      ...(data.method && { method: data.method }),
+      externalStatus: (data.externalStatus as number) ?? 0,
+      latencyMs: (data.latencyMs as number) ?? 0,
+      success: (data.success as boolean) ?? true,
+      ...(data.error && { error: data.error }),
+      ...(data.authDecisions && { authDecisions: data.authDecisions }),
+    };
+    await this.prisma.proxyLog.create({ data: validData });
   }
 }
 

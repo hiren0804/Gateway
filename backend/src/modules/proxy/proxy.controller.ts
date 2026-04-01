@@ -8,7 +8,10 @@ import { ProxyService } from './proxy.service';
 @ApiTags('proxy')
 @Controller('proxy')
 export class ProxyController {
-  constructor(private readonly service: ProxyService) { }
+  constructor(
+    private readonly service: ProxyService,
+    private readonly testerService: ProxyTesterService,  // ✅ NEW: for schema generation
+  ) { }
 
   @Post('profile/:profileId')
   @ApiOperation({ summary: 'Execute a mapped proxy call via a mapping profile' })
@@ -17,6 +20,24 @@ export class ProxyController {
     @Body() body: any,
   ): Promise<ApiResponse> {
     const result = await this.service.executeByProfile(profileId, body);
+    return successResponse(result);
+  }
+
+  // ✅ NEW: Generate schema from proxy test execution
+  @Post('generate-schema')
+  @ApiOperation({ summary: 'Generate request/response schema from proxy test' })
+  async generateSchema(
+    @Body() body: { 
+      type: 'profile' | 'endpoint' | 'connection'; 
+      id: string; 
+      method?: string; 
+      path?: string;
+    }
+  ): Promise<ApiResponse> {
+    const result = await this.testerService.generateSchema(body.type, body.id, {
+      method: body.method,
+      path: body.path,
+    });
     return successResponse(result);
   }
 

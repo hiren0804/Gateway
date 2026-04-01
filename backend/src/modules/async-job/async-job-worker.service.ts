@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AsyncJobService } from './async-job.service';
 import { ProxyService } from '../proxy/proxy.service';
-import { AsyncJob } from './async-job.entity';
 
 /**
  * Worker that processes queued async jobs.

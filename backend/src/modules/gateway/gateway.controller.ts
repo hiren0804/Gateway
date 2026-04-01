@@ -9,13 +9,22 @@ export class GatewayController {
 
   @All(':integrationName/*')
   async handleGatewayRequest(
-    @Param('endpointId') endpointId: string,
+    @Param('integrationName') integrationName: string,
     @Req() req: Request,
     @Res() res: Response
   ) {
     try {
-      const result = await this.gatewayService.processRequestWithEndpoint(endpointId, req);
-      const endpoint = await this.gatewayService.getEndpoint(endpointId);
+      // Extract full gateway path: everything after /gateway/integrationName
+      const fullGatewayPath = this.extractFullGatewayPath(req.path, integrationName);
+      const gatewayInfo = {
+        fullGatewayPath,
+        method: req.method as string,
+        integrationName
+      };
+      
+      const result = await this.gatewayService.processRequestWithEndpoint(gatewayInfo, req);
+      const endpoint = await this.gatewayService.getEndpoint(integrationName);
+      
       // Skip envelope if endpoint.noEnvelope=true (for clean API responses)
       if (endpoint?.noEnvelope) {
         return res.json(successResponse(result));
@@ -35,5 +44,14 @@ export class GatewayController {
       const errorResp = errorResponse(message);
       return res.status(status).json(errorResp);
     }
+  }
+
+  private extractFullGatewayPath(fullPath: string, integrationName: string): string {
+    // Remove /gateway/integrationName prefix, keep everything after
+    const prefixRegex = new RegExp(`^\\/gateway\\/${integrationName}\\/*`);
+    const cleanPath = fullPath.replace(prefixRegex, '').replace(/^\//, '');
+    
+    // If empty after prefix, use root path
+    return cleanPath || '/';
   }
 }

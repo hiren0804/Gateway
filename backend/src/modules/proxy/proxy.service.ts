@@ -1,6 +1,6 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { PrismaService } from '../../prisma/prisma.service';
+import { ProxyLog, ConnectionType } from '@prisma/client';
 import axios, { AxiosRequestConfig } from 'axios';
 import { MappingsService } from '../mappings/mappings.service';
 import { MappingEngine } from '../mappings/mapping.engine';
@@ -8,9 +8,6 @@ import { ConnectionsService } from '../connections/connections.service';
 import { SourcesService } from '../sources/sources.service';
 import { DatabaseExecutorService } from '../database/database-executor.service';
 import { ConnectionRegistryService } from '../database/connection-registry.service';
-import { ProxyLog } from './proxy-log.entity';
-import { Endpoint } from '../gateway/endpoint.entity';
-import { Connection, ConnectionType } from '../connections/connection.entity';
 
 export interface ProxyRequestOptions {
   pathOverride?: string;
@@ -26,14 +23,12 @@ export interface ProxyRequestOptions {
 export class ProxyService {
   private readonly logger = new Logger(ProxyService.name);
   constructor(
+    private readonly prisma: PrismaService,
     private readonly mappingsService: MappingsService,
     private readonly connectionsService: ConnectionsService,
     private readonly sourcesService: SourcesService,
     private readonly dbExecutor: DatabaseExecutorService,
     private readonly dbRegistry: ConnectionRegistryService,
-    @InjectRepository(ProxyLog) private readonly logRepo: Repository<ProxyLog>,
-    @InjectRepository(Endpoint) private readonly endpointRepo: Repository<Endpoint>,
-    @InjectRepository(Connection) private readonly connectionRepo: Repository<Connection>,
   ) { }
 
   // async executeByProfile(profileId: string, options: ProxyRequestOptions = {}) {
@@ -182,7 +177,9 @@ export class ProxyService {
 
     const source = profile.externalSource;
     const conn = source.connection;
-    const headers = this.connectionsService.buildHeaders(conn);
+    const { headers: authHeaders, decisions: profileDecisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
+    // this.logger.debug(`Profile ${profileId} auth decisions: ${JSON.stringify(profileDecisions)}`);
+    // this.logger.debug(`Profile ${profileId} final auth headers: ${JSON.stringify(authHeaders)}`);
 
     const context = {
       body: options.body ?? {},
@@ -204,7 +201,7 @@ export class ProxyService {
     let mappingError: string | null = null;
     let response: any;
 
-    if (conn.type === ConnectionType.DATABASE) {
+    if (conn.type === ConnectionType.database) {
       logMethod = 'QUERY';
       logUrl = `db://${conn.name}/${source.name}`;
       if (!source.dbQuery) {
@@ -240,7 +237,7 @@ export class ProxyService {
       const requestConfig: AxiosRequestConfig = {
         method: source.method,
         url,
-        headers: { ...headers, ...extraHeaders, ...(options.headers ?? {}) },
+        headers: { ...authHeaders, ...extraHeaders },
         params: { ...defaultParams, ...(options.queryParams ?? {}) },
         timeout: 15000,
       };
@@ -271,8 +268,8 @@ export class ProxyService {
       }
     }
 
-    console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
-    console.log('DEBUG [ProxyService]: externalData keys:', Object.keys(externalData || {}));
+    // console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
+    // console.log('DEBUG [ProxyService]: externalData keys:', Object.keys(externalData || {}));
 
     if (options.rawResponse || options.skipMapping) {
       this.saveLog({
@@ -289,7 +286,7 @@ export class ProxyService {
         responseRootPath: profile.responseRootPath,
         myResponseRootPath: profile.myResponseRootPath,
       });
-      console.log(`[ProxyService] Profile "${profile.name}" result:`, JSON.stringify(mappedData)?.slice(0, 300));
+      // console.log(`[ProxyService] Profile "${profile.name}" result:`, JSON.stringify(mappedData)?.slice(0, 300));
     } catch (err) {
       mappingError = err.message;
       mappedData = externalData; // Fallback to raw on error
@@ -311,7 +308,9 @@ export class ProxyService {
 
   async executeByConnection(connectionId: string, options: ProxyRequestOptions & { path: string; method?: string }) {
     const conn = await this.connectionsService.findOne(connectionId);
-    const headers = this.connectionsService.buildHeaders(conn);
+    const { headers: authHeaders, decisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
+    // this.logger.debug(`Connection ${connectionId} auth decisions: ${JSON.stringify(decisions)}`);
+    // this.logger.debug(`Connection ${connectionId} final auth headers: ${JSON.stringify(authHeaders)}`);
     const url = `${conn.baseUrl}${options.path}`;
     const startTime = Date.now();
 
@@ -319,7 +318,7 @@ export class ProxyService {
       const response = await axios.request({
         method: options.method ?? 'GET',
         url,
-        headers: { ...headers, ...(options.headers ?? {}) },
+        headers: authHeaders,
         params: options.queryParams,
         data: options.body,
         timeout: 15000,
@@ -336,20 +335,24 @@ export class ProxyService {
   }
 
   async executeByEndpoint(identifier: string, options: ProxyRequestOptions = {}) {
-    const endpoint = await this.endpointRepo.findOne({
-      where: [
-        { id: identifier },
-        { name: identifier },
-        { internalPath: identifier }
-      ],
-      relations: ['connection'],
+    const endpoint = await this.prisma.endpoint.findFirst({
+      where: {
+        OR: [
+          { id: identifier },
+          { name: identifier },
+          { internalPath: identifier }
+        ]
+      },
+      include: {
+        connection: true
+      },
     });
     // this.logger.debug("Endpoint lookup", { identifier });
     if (!endpoint) {
       throw new BadRequestException(`Endpoint ${identifier} not found`);
     }
 
-    const conn = endpoint.connection!;
+    const conn = endpoint!.connection!;
     if (!conn) {
       throw new BadRequestException('Endpoint connection missing');
     }
@@ -357,7 +360,7 @@ export class ProxyService {
     const startTime = Date.now();
 
     // ── DATABASE endpoint ─────────────────────────────────────────────────────
-    if (conn.type === ConnectionType.DATABASE) {
+    if (conn.type === ConnectionType.database) {
       if (!endpoint.databaseQuery) {
         throw new BadRequestException('databaseQuery is required for DATABASE endpoints');
       }
@@ -416,13 +419,17 @@ export class ProxyService {
     }
 
     // ── REST endpoint ──────────────────────────────────────────────────────────
-    const headers = this.connectionsService.buildHeaders(conn);
+    const { headers: authHeaders, decisions: endpointDecisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
+    // console.log("authHeaders", authHeaders,conn, options);  
+
+    // this.logger.debug(`Endpoint ${identifier} auth decisions: ${JSON.stringify(endpointDecisions)}`);
+    // this.logger.debug(`Endpoint ${identifier} final auth headers: ${JSON.stringify(authHeaders)}`);
     const url = `${conn.baseUrl}${endpoint.externalPath}`;
 
     const requestConfig: AxiosRequestConfig = {
       method: endpoint.method,
       url,
-      headers: { ...headers, ...(options.headers ?? {}) },
+      headers: authHeaders,
       params: options.queryParams ?? {},
       data: options.body,
       timeout: 15000,
@@ -445,15 +452,25 @@ export class ProxyService {
 
       let mappedData = externalData;
       if (endpoint.responseSchema) {
+        // console.log('[DEBUG REST] externalData keys:', Object.keys(externalData || {}), 'sample:', JSON.stringify(externalData)?.slice(0, 500));
+        
         const schema = typeof endpoint.responseSchema === 'string'
           ? JSON.parse(endpoint.responseSchema)
           : endpoint.responseSchema;
-        console.log("schema", schema)
+        // console.log("schema", schema)
         mappedData = Array.isArray(externalData)
           ? MappingEngine.schemaTransformArray(externalData, schema)
           : MappingEngine.schemaTransform(externalData, schema);
+        // console.log("[DEBUG REST] mappedData keys:", Object.keys(mappedData || {}), 'sample:', JSON.stringify(mappedData)?.slice(0, 500));
+
+        // Fallback if transform empty but raw has data
+        if (endpoint.responseSchema && Object.keys(mappedData || {}).length === 0 && Object.keys(externalData || {}).length > 0) {
+          console.warn('[Proxy REST] Schema transform empty → fallback to raw');
+          mappedData = externalData;
+        }
       }
-      console.log("MD", mappedData)
+
+      // console.log("MD final", mappedData)
 
       return {
         success: response.status >= 200 && response.status < 400,
@@ -514,16 +531,21 @@ export class ProxyService {
     }
   }
 
-  getLogs(profileId?: string) {
-    return this.logRepo.find({
-      where: profileId ? { profileId } : {},
-      order: { createdAt: 'DESC' },
+  async getLogs(profileId?: string) {
+    return this.prisma.proxyLog.findMany({
+      where: profileId ? { profileId } : undefined,
+      orderBy: { createdAt: 'desc' },
       take: 100,
     });
   }
 
-  private saveLog(data: Partial<ProxyLog>) {
-    return this.logRepo.save(this.logRepo.create(data));
+  private async saveLog(data: Partial<ProxyLog>) {
+    return this.prisma.proxyLog.create({
+      data: {
+        ...data,
+        createdAt: new Date(),
+      }
+    });
   }
 
   private interpolate(template: string, context: any): string {

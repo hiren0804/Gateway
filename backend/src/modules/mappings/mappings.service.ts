@@ -1,8 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { MappingProfile } from './mapping-profile.entity';
-import { FieldMapping, TransformType } from './field-mapping.entity';
+
+import { TransformType, FieldMapping } from '@prisma/client';
 import { MappingEngine } from './mapping.engine';
 import {
   CreateMappingProfileDto,
@@ -10,72 +8,110 @@ import {
   CreateFieldMappingDto,
   BulkUpsertFieldMappingsDto,
 } from './mappings.dto';
-
-// Re-exports for proxy services
-
+import { PrismaService } from 'src/prisma/prisma.service';
 
 @Injectable()
 export class MappingsService {
   constructor(
-    @InjectRepository(MappingProfile) private readonly profileRepo: Repository<MappingProfile>,
-    @InjectRepository(FieldMapping) private readonly fmRepo: Repository<FieldMapping>,
+    private readonly prisma: PrismaService,
   ) { }
 
-  findAllProfiles() {
-    return this.profileRepo.find({
-      relations: ['mySource', 'externalSource', 'fieldMappings'],
-      order: { createdAt: 'DESC' },
+  async findAllProfiles() {
+    return this.prisma.mappingProfile.findMany({
+      include: {
+        mySource: true,
+        externalSource: true,
+        fieldMappings: true,
+      },
+      orderBy: { createdAt: 'desc' }
     });
   }
 
   async findProfileByIdentifier(identifier: string) {
-    const p = await this.profileRepo.findOne({
-      where: [
-        { id: identifier },
-        { name: identifier },
-        { internalPath: identifier }
-      ],
-      relations: ['mySource', 'externalSource', 'mySource.connection', 'externalSource.connection', 'fieldMappings'],
+    const p = await this.prisma.mappingProfile.findFirst({
+      where: {
+        OR: [
+          { id: identifier },
+          { name: identifier },
+          { internalPath: identifier }
+        ]
+      },
+      include: {
+
+        mySource: {
+          include: {
+            connection: true
+          }
+        },
+        externalSource: {
+          include: {
+            connection: true
+          }
+        },
+        fieldMappings: true,
+      },
     });
     if (!p) throw new NotFoundException(`Profile ${identifier} not found`);
     return p;
   }
 
-  createProfile(dto: CreateMappingProfileDto) {
-    const p = this.profileRepo.create(dto);
-    return this.profileRepo.save(p);
+  async createProfile(dto: CreateMappingProfileDto) {
+    return this.prisma.mappingProfile.create({
+      data: dto,
+      include: {
+        mySource: true,
+        externalSource: true,
+        fieldMappings: true
+      }
+    });
   }
 
   async updateProfile(id: string, dto: UpdateMappingProfileDto) {
     await this.findProfileByIdentifier(id);
-    await this.profileRepo.update(id, dto);
-    return this.findProfileByIdentifier(id);
+    return this.prisma.mappingProfile.update({
+      where: { id },
+      data: dto,
+      include: {
+        mySource: true,
+        externalSource: true,
+        fieldMappings: true
+      }
+    });
   }
 
   async removeProfile(id: string) {
-    const p = await this.findProfileByIdentifier(id);
-    return this.profileRepo.remove(p);
+    await this.findProfileByIdentifier(id);
+    return this.prisma.mappingProfile.delete({ where: { id } });
   }
 
   async addFieldMapping(profileId: string, dto: CreateFieldMappingDto) {
     await this.findProfileByIdentifier(profileId);
-    const fm = this.fmRepo.create({ ...dto, profileId });
-    return this.fmRepo.save(fm);
+    return this.prisma.fieldMapping.create({
+      data: { ...dto, profileId },
+      include: { profile: true }
+    });
   }
 
   async bulkUpsertFieldMappings(profileId: string, dto: BulkUpsertFieldMappingsDto) {
     await this.findProfileByIdentifier(profileId);
-    await this.fmRepo.delete({ profileId });
-    const fms = dto.mappings.map((m, i) =>
-      this.fmRepo.create({ ...m, profileId, order: m.order ?? i }),
-    );
-    return this.fmRepo.save(fms);
+    await this.prisma.fieldMapping.deleteMany({ where: { profileId } });
+
+    const fms = dto.mappings.map((m, i) => ({
+      ...m,
+      profileId,
+      order: m.order ?? i
+    }));
+
+    return this.prisma.fieldMapping.createMany({
+      data: fms
+    });
   }
 
   async removeFieldMapping(profileId: string, fmId: string) {
-    const fm = await this.fmRepo.findOne({ where: { id: fmId, profileId } });
+    const fm = await this.prisma.fieldMapping.findFirst({ where: { id: fmId, profileId } });
     if (!fm) throw new NotFoundException('Field mapping not found');
-    return this.fmRepo.remove(fm);
+    await this.prisma.fieldMapping.delete({ where: { id: fmId } });
+    return fm;
   }
 
   async autoMap(profileId: string, strategy: 'exact' | 'fuzzy' = 'fuzzy') {
@@ -125,7 +161,7 @@ export class MappingsService {
       suggestions.push({
         myField: myField.key,
         sourceField: bestMatch ?? undefined,
-        transform: TransformType.RENAME,
+        transform: TransformType.rename,
         order: suggestions.length,
       });
     }
@@ -147,13 +183,13 @@ export class MappingsService {
     const properties: Record<string, import('./mapping.engine').SchemaProperty> = {};
 
     for (const fm of fieldMappings.sort((a, b) => a.order - b.order)) {
-      if (!fm.myField || (!fm.sourceField && fm.transform !== TransformType.STATIC)) continue;
+      if (!fm.myField || (!fm.sourceField && fm.transform !== TransformType.static)) continue;
 
       const prop: import('./mapping.engine').SchemaProperty = {
         source: fm.sourceField || '',
       };
 
-      if (fm.transform && fm.transform !== TransformType.DIRECT && fm.transform !== TransformType.RENAME) {
+      if (fm.transform && fm.transform !== TransformType.direct && fm.transform !== TransformType.rename) {
         let config: any = {};
         if (fm.transformConfig) {
           try {
@@ -173,4 +209,3 @@ export class MappingsService {
     return { properties };
   }
 }
-

@@ -1,12 +1,10 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
-import { MappingProfile } from './mapping-profile.entity';
-import { FieldMapping } from './field-mapping.entity';
+// Removed non-existent PrismaModule
 import { MappingsService } from './mappings.service';
 import { MappingsController } from './mappings.controller';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([MappingProfile, FieldMapping])],
+  // imports: [PrismaModule.forFeature()],
   providers: [MappingsService],
   controllers: [MappingsController],
   exports: [MappingsService],

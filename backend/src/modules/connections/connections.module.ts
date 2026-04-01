@@ -1,14 +1,18 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
+// Removed non-existent PrismaModule
 import { DatabaseModule } from '../database/database.module';
-import { Connection } from './connection.entity';
 import { ConnectionsService } from './connections.service';
 import { ConnectionsController } from './connections.controller';
+import { ConnectionRegistryService } from '../database/connection-registry.service';
+import { ProxyAuthMiddleware } from './proxy/proxy-auth.middleware';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Connection]), DatabaseModule],
-  providers: [ConnectionsService],
+  imports: [DatabaseModule],
+providers: [ConnectionsService, ConnectionRegistryService, ProxyAuthMiddleware],
+    ConnectionRegistryService,
+    ProxyAuthMiddleware
+  ],
   controllers: [ConnectionsController],
   exports: [ConnectionsService],
 })
-export class ConnectionsModule {}
+export class ConnectionsModule { }

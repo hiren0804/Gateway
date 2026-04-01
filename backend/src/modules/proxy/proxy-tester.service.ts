@@ -1,16 +1,14 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+
 import { MappingsService } from '../mappings/mappings.service';
 
 import { ProxyExecutionEngine, type ProxyExecutionResult, type ProxyConfig, type ExecutionContext } from './proxy-execution.engine';
 import { ConnectionsService } from '../connections/connections.service';
 import { SourcesService } from '../sources/sources.service';
-import { Connection } from '../connections/connection.entity';
-import { Endpoint } from '../gateway/endpoint.entity';
-import { MappingProfile } from '../mappings/mapping-profile.entity';
-import { ProxyLog } from './proxy-log.entity';
+
 import { MappingEngine } from '../mappings/mapping.engine';
+import { PrismaService } from '../../prisma/prisma.service';
+import { inferRequestSchema, generateBodyTemplate, SchemaField, buildSchemaDefinition } from '../../common/schema.utils';
 
 export interface ProxyRequestOptions {
   pathOverride?: string;
@@ -20,6 +18,7 @@ export interface ProxyRequestOptions {
   headers?: Record<string, string>;
   skipMapping?: boolean;
   rawResponse?: boolean;
+  method?: string;
 }
 
 @Injectable()
@@ -29,8 +28,7 @@ export class ProxyTesterService {
     private readonly connectionsService: ConnectionsService,
     private readonly sourcesService: SourcesService,
     private readonly executionEngine: ProxyExecutionEngine,
-    @InjectRepository(Endpoint) private readonly endpointRepo: Repository<Endpoint>,
-    @InjectRepository(ProxyLog) private readonly logRepo: Repository<ProxyLog>,
+    private readonly prisma: PrismaService,
   ) { }
 
   async executeByProfile(profileId: string, options: ProxyRequestOptions = {}) {
@@ -41,7 +39,7 @@ export class ProxyTesterService {
 
     const source = profile.externalSource;
     const conn = source.connection!;
-    const headers = this.connectionsService.buildHeaders(conn);
+    const { headers: authHeaders } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
 
     const context = {
       identifier: profileId,
@@ -90,7 +88,7 @@ export class ProxyTesterService {
     const conn = await this.connectionsService.findOne(connectionId);
     if (!options.path) throw new BadRequestException('path required');
 
-    const headers = this.connectionsService.buildHeaders(conn);
+    const { headers: authHeaders } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
     const context = {
       identifier: connectionId,
       logType: 'connection' as const,
@@ -114,9 +112,13 @@ export class ProxyTesterService {
   }
 
   async executeByEndpoint(identifier: string, options: ProxyRequestOptions = {}) {
-    const endpoint = await this.endpointRepo.findOne({
-      where: [{ id: identifier }, { name: identifier }, { internalPath: identifier }],
-      relations: ['connection'],
+    const endpoint = await this.prisma.endpoint.findFirst({
+      where: {
+        OR: [{ id: identifier }, { name: identifier }, { internalPath: identifier }],
+      },
+      include: {
+        connection: true
+      }
     });
     if (!endpoint) {
       throw new BadRequestException(`Endpoint ${identifier} not found`);
@@ -139,7 +141,7 @@ export class ProxyTesterService {
       data: options.body,
       headers: options.headers,
       dbQuery: endpoint.databaseQuery,
-      responseSchema: endpoint.responseSchema,
+      responseSchema: typeof endpoint.responseSchema === 'string' || typeof endpoint.responseSchema === 'object' ? endpoint.responseSchema : undefined,
     };
 
     const result = await this.executionEngine.execute(conn, config, context);
@@ -150,6 +152,46 @@ export class ProxyTesterService {
       ...result,
       raw: result.raw,
       mapped: result.mapped,
+    };
+  }
+
+  // ✅ NEW: Generate schema by running test + schema inference
+  async generateSchema(
+    type: 'profile' | 'endpoint' | 'connection',
+    identifier: string,
+    options: ProxyRequestOptions = {}
+  ) {
+    // Run test to get real response data
+    const testResult = await this.test(type, identifier, { ...options, skipMapping: true });
+    console.log(testResult);
+
+
+    if (!testResult.success || !testResult.data) {
+      throw new BadRequestException(`Test failed: ${testResult.message}`);
+    }
+
+    const responseData = testResult.data;
+
+    // Infer flat schema fields
+    const flatSchema: SchemaField[] = inferRequestSchema(responseData);
+
+    // Generate JSON Schema definition for MappingEngine
+    const schemaDefinition = buildSchemaDefinition(flatSchema);
+
+    // Generate editable request template (for POST/PUT/PATCH)
+    const method = options.method || 'GET';
+    const requestTemplate = ['POST', 'PUT', 'PATCH'].includes(method)
+      ? generateBodyTemplate(flatSchema, method as any)
+      : null;
+
+    return {
+      success: true,
+      flatSchema,  // [{key: 'user.name', type: 'string'}]
+      schemaDefinition,  // {properties: { 'user.name': {source: 'user.name', type: 'string'} }}
+      requestTemplate,
+      sampleData: Array.isArray(responseData) ? responseData.slice(0, 3) : responseData,
+      fieldCount: flatSchema.length,
+      info: `${flatSchema.length} fields inferred from ${Array.isArray(responseData) ? responseData.length : 1} row(s)`,
     };
   }
 
@@ -176,6 +218,7 @@ export class ProxyTesterService {
         data: result.mapped || result.raw || result.data || null,
         latencyMs: result.latencyMs,
         status: result.externalStatus || 200,
+        externalStatus: result.externalStatus,
         ...(result.profile && { profile: result.profile }),
         ...(result.endpoint && { endpoint: result.endpoint }),
         ...(result.source && { source: result.source }),
@@ -192,9 +235,9 @@ export class ProxyTesterService {
   }
 
   async getLogs(profileId?: string) {
-    return this.logRepo.find({
+    return this.prisma.proxyLog.findMany({
       where: profileId ? { profileId } : {},
-      order: { createdAt: 'DESC' },
+      orderBy: { createdAt: 'desc' },
       take: 100,
     });
   }

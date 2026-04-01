@@ -1,60 +1,70 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { PrismaService } from '../../prisma/prisma.service';
+import { Connection, ConnectionType, AuthType } from '@prisma/client';
 import axios from 'axios';
-import { Connection, AuthType, ConnectionType } from './connection.entity';
 import { CreateConnectionDto, UpdateConnectionDto } from './connection.dto';
 import { ConnectionRegistryService } from '../database/connection-registry.service';
+import { ProxyAuthMiddleware, AuthDecision } from './proxy/proxy-auth.middleware';
 
 @Injectable()
 export class ConnectionsService {
   constructor(
-    @InjectRepository(Connection)
-    private readonly repo: Repository<Connection>,
+    private readonly prisma: PrismaService,
     private readonly dbRegistry: ConnectionRegistryService,
+    private readonly proxyAuthMiddleware: ProxyAuthMiddleware,
   ) {}
 
-  findAll() {
-    return this.repo.find({ order: { createdAt: 'DESC' } });
+  async findAll() {
+    return this.prisma.connection.findMany({
+      orderBy: { createdAt: 'desc' }
+    });
   }
 
   async findOne(id: string) {
-    const conn = await this.repo.findOne({ where: { id }, relations: ['sources'] });
+    const conn = await this.prisma.connection.findUnique({ 
+      where: { id },
+      include: { sources: true }
+    });
     if (!conn) throw new NotFoundException(`Connection ${id} not found`);
     return conn;
   }
 
   async create(dto: CreateConnectionDto) {
-    const conn = this.repo.create(dto);
-    const saved = await this.repo.save(conn);
+    console.log(dto);
+    
+    const conn = await this.prisma.connection.create({
+      data: dto
+    });
     // Auto-register DB connections in the registry
-    if (saved.type === ConnectionType.DATABASE) {
-      await this.dbRegistry.registerConnection(saved);
+    if (conn.type === ConnectionType.database) {
+      await this.dbRegistry.registerConnection(conn);
     }
-    return saved;
+    return conn;
   }
 
   async update(id: string, dto: UpdateConnectionDto) {
     await this.findOne(id);
-    await this.repo.update(id, dto);
-    const updated = await this.findOne(id);
+    const updated = await this.prisma.connection.update({
+      where: { id },
+      data: dto
+    });
     // Re-register if it's a DB connection (connection string may have changed)
-    if (updated.type === ConnectionType.DATABASE) {
+    if (updated.type === ConnectionType.database) {
       await this.dbRegistry.registerConnection(updated);
     }
     return updated;
   }
 
   async remove(id: string) {
-    const conn = await this.findOne(id);
-    return this.repo.remove(conn);
+    await this.prisma.connection.delete({ where: { id } });
+    return { id };
   }
 
   async testConnection(id: string, endpoint?: string) {
     const conn = await this.findOne(id);
     const startTime = Date.now();
 
-    if (conn.type === ConnectionType.DATABASE) {
+    if (conn.type === ConnectionType.database) {
       try {
         // Ensure adapter is registered/connected
         await this.dbRegistry.registerConnection(conn);
@@ -75,7 +85,8 @@ export class ConnectionsService {
 
     // HTTP test
     const url = endpoint ? `${conn.baseUrl}${endpoint}` : conn.baseUrl;
-    const headers = this.buildHeaders(conn);
+    const authResult = this.buildHeaders(conn);
+    const headers = authResult.headers;
 
     try {
       const response = await axios.get(url, { headers, timeout: 8000 });
@@ -88,34 +99,14 @@ export class ConnectionsService {
     } catch (err) {
       return {
         success: false,
-        status: err.response?.status ?? 0,
+        status: (err as any).response?.status ?? 0,
         latencyMs: Date.now() - startTime,
-        error: err.message,
+        error: (err as any).message,
       };
     }
   }
 
-  buildHeaders(conn: Connection): Record<string, string> {
-    let headers: Record<string, string> = { 'Content-Type': 'application/json' };
-
-    if (conn.defaultHeaders) {
-      try { headers = { ...headers, ...JSON.parse(conn.defaultHeaders) }; } catch {}
-    }
-
-    if (conn.authConfig) {
-      try {
-        const auth = JSON.parse(conn.authConfig);
-        if (conn.authType === AuthType.BEARER) {
-          headers['Authorization'] = `Bearer ${auth.token}`;
-        } else if (conn.authType === AuthType.API_KEY) {
-          headers[auth.headerName ?? 'X-API-Key'] = auth.key;
-        } else if (conn.authType === AuthType.BASIC) {
-          const encoded = Buffer.from(`${auth.username}:${auth.password}`).toString('base64');
-          headers['Authorization'] = `Basic ${encoded}`;
-        }
-      } catch {}
-    }
-
-    return headers;
+  buildHeaders(conn: Connection, clientHeaders: Record<string, string> = {}): { headers: Record<string, string | string[]>; decisions: AuthDecision[] } {
+    return this.proxyAuthMiddleware.enhancedAuthHeaders(conn, clientHeaders);
   }
 }

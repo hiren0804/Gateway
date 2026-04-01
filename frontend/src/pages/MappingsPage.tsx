@@ -62,7 +62,6 @@ export default function MappingsPage() {
     queryKey: ["profiles"],
     queryFn: profilesApi.list,
   });
-  console.log(profiles);
 
   const { data: sources = [] } = useQuery({
     queryKey: ["sources"],

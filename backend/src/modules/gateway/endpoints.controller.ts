@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, ParseUUIDPipe } from '@nestjs/common';
 import { GatewayService } from './gateway.service';
 import { MappingsService } from '../mappings/mappings.service';
-import { Endpoint } from './endpoint.entity';
+import { Endpoint, HttpMethod } from '@prisma/client';
 import { successResponse } from '../../common/response.util';
 import type { ApiResponse } from '../../common/response.dto';
 
@@ -65,6 +65,27 @@ export class EndpointsController {
   }
 
   /**
+   * Introspect REQUEST schema from sample body (POST/PUT/PATCH only)
+   */
+  @Post('introspect-request')
+  async introspectRequestEndpoint(
+    @Body() body: {
+      connectionId: string;
+      externalPath: string;
+      method: string;
+      sampleBody?: string;
+    },
+  ): Promise<ApiResponse> {
+    const result = await this.gatewayService.introspectRequestEndpoint(
+      body.connectionId,
+      body.externalPath,
+      body.method as HttpMethod,
+      body.sampleBody
+    );
+    return successResponse(result);
+  }
+
+  /**
    * Auto-map: runs DB query / parses REST schema and generates fuzzy field mappings.
    * Optionally accepts { targetFields: string[] } to map to specific field names.
    */
@@ -100,3 +121,4 @@ export class EndpointsController {
     return successResponse({ schema }, 'Profile mappings applied successfully');
   }
 }
+

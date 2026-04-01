@@ -10,7 +10,6 @@ import LogsPage from './pages/LogsPage';
 import GatewayPage from './pages/GatewayPage';
 import AsyncJobsPage from './pages/AsyncJobsPage';
 import clsx from 'clsx';
-import GatewayTesterPage from './pages/GatewayTesterPage';
 
 const NAV = [
   { to: '/', label: 'Connections', icon: Plug, exact: true },

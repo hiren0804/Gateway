@@ -64,7 +64,9 @@ function SchemaMapPanel({ endpoint, connection, fieldId, currentSchema, onApply 
         payload.externalPath = endpoint.externalPath;
         payload.method = endpoint.method ?? "GET";
       }
-      const result = await api.post("/gateway/endpoints/introspect", payload).then(r => r.data);
+      const result = await api.post("/gateway/endpoints/introspect", payload).then(r => r.data.data);
+      console.log("auto run",result);
+      
       setSourceSchema(result.schema ?? []);
       setSampleData(result.sample);
       setIntrospectDone(true);
@@ -367,7 +369,8 @@ export default function GatewayPage() {
             const isSchemaOpen = schemaOpen === ep.id;
             const conn = connections.find((c: Connection) => c.id === ep.connectionId);
             const isDb = conn?.type === "database";
-            const displayUrl = isDb ? `db://${conn?.name ?? ep.connectionId}` : `${conn?.baseUrl ?? ""}${ep.externalPath ?? ""}`;
+            const pathParams = Array.isArray(ep.pathParams) ? ep.pathParams.join(', ') : ep.pathParams;
+            const displayUrl = isDb ? `db://${conn?.name ?? ep.connectionId}` : `${conn?.baseUrl ?? ""}${ep.externalPath ?? ""}` + (pathParams ? ` [:${pathParams}]` : ''); 
 
             return (
               <div key={ep.id} className="card">
@@ -474,9 +477,16 @@ export default function GatewayPage() {
             )}
 
             {/* Internal path */}
-            <div className={isDbConnection ? "" : ""}>
-              <label className="label">Internal Path * <span className="text-slate-400 font-normal">(your exposed route)</span></label>
-              <input className="input font-mono" placeholder="customers" value={form.internalPath ?? ""} onChange={e => setForm(f => ({ ...f, internalPath: e.target.value }))} />
+            <div>
+              <label className="label">Internal Path * <span className="text-slate-400 font-normal">(your exposed route, use :id for params)</span></label>
+              <input className="input font-mono" placeholder="leave/:id/status" value={form.internalPath ?? ""} onChange={e => setForm(f => ({ ...f, internalPath: e.target.value }))} />
+            </div>
+            
+            {/* Path Params */}
+            <div>
+              <label className="label">Path Params <span className="text-slate-400 font-normal">(comma separated, from internal path)</span></label>
+              <input className="input font-mono text-xs" placeholder="id,status" value={form.pathParams ?? ""} onChange={e => setForm(f => ({ ...f, pathParams: e.target.value }))} />
+              <p className="text-xs text-slate-400 mt-1 font-mono">e.g. `id` for `/leave/:id/status` → extracts id from URL</p>
             </div>
 
             {/* DB query */}

@@ -1,7 +1,7 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { SourcesService } from './sources.service';
-import { CreateSourceDto, UpdateSourceDto } from './source.dto';
+import { CreateSourceDto, UpdateSourceDto, IntrospectDto } from './source.dto';
 import type { ApiResponse } from '../../common/response.dto';
 import { successResponse } from '../../common/response.util';
 
@@ -43,9 +43,30 @@ export class SourcesController {
     return successResponse(await this.service.getTables(connectionId));
   }
 
-  @Post(':id/introspect')
+@Post(':id/introspect')
   @ApiOperation({ summary: 'Fire the source and auto-detect its response schema' })
-  async introspect(@Param('id') id: string): Promise<ApiResponse<any>> {
-    return successResponse(await this.service.introspect(id));
+  async introspect(
+    @Param('id') id: string,
+    @Body() body: IntrospectDto
+  ): Promise<ApiResponse<any>> {
+    return successResponse(await this.service.introspect(id, body.headers));
+  }
+
+  @Post(':id/introspect-request')
+  @ApiOperation({ summary: 'Detect request schema from sample request body (POST/PUT/PATCH)' })
+  async introspectRequest(
+    @Param('id') id: string,
+    @Body('sampleRequest') sampleRequest?: string
+  ): Promise<ApiResponse<any>> {
+    return successResponse(await this.service.introspectRequest(id, sampleRequest));
+  }
+
+  @Post(':id/generate-template')
+  @ApiOperation({ summary: 'Generate default request body template from requestSchema' })
+  async generateTemplate(
+    @Param('id') id: string,
+    @Body('method') method = 'POST'
+  ): Promise<ApiResponse<string>> {
+    return successResponse(await this.service.generateTemplate(id, method as any));
   }
 }

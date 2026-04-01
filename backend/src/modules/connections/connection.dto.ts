@@ -1,13 +1,14 @@
 import { IsString, IsOptional, IsEnum, IsBoolean, IsNotEmpty } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
-import { ConnectionType, AuthType } from './connection.entity';
+import { ConnectionType, AuthType } from '@prisma/client';
 
 export class CreateConnectionDto {
   @ApiProperty() @IsString() @IsNotEmpty() name: string;
   @ApiPropertyOptional() @IsOptional() @IsString() description?: string;
   @ApiPropertyOptional({ enum: ConnectionType }) @IsOptional() @IsEnum(ConnectionType) type?: ConnectionType;
   @ApiPropertyOptional() @IsOptional() @IsString() baseUrl?: string;
-  @ApiPropertyOptional({ enum: AuthType }) @IsOptional() @IsEnum(AuthType) authType?: AuthType;
+@ApiPropertyOptional({ enum: AuthType }) @IsOptional() @IsEnum(AuthType) authType?: AuthType;
+  @ApiPropertyOptional() @IsOptional() @IsEnum(['manual', 'client', 'manual_first', 'client_first']) authPriority?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() authConfig?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() defaultHeaders?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() dbDriver?: string;

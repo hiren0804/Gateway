@@ -1,6 +1,6 @@
 import * as _ from 'lodash';
-import { MappingProfile } from './mapping-profile.entity';
-import { FieldMapping, TransformType } from './field-mapping.entity';
+import { MappingProfile, FieldMapping } from '@prisma/client';
+import { TransformType } from '@prisma/client';
 
 export type AnyRecord = Record<string, any>;
 export type TransformConfig = AnyRecord;
@@ -62,21 +62,21 @@ const resolveTransform = (
     const transformKey = typeof transformFn === 'string' ? transformFn : transformFn as string;
 
     switch (transformKey) {
-        case TransformType.DIRECT:
-        case TransformType.RENAME:
+        case TransformType.direct:
+        case TransformType.rename:
             return value ?? null;
 
-        case TransformType.STATIC:
+        case TransformType.static:
             return config.staticValue ?? null;
 
-        case TransformType.TEMPLATE:
+        case TransformType.template:
             if (!config.template || typeof value !== 'string') return value;
             return config.template.replace(/\\{([\\w.\\[\\]]+)\\}/g, (_, k: string) => {
                 const replacement = _.get(context, k) ?? '';
                 return String(replacement);
             });
 
-        case TransformType.JS_EXPRESSION:
+        case TransformType.js_expression:
             if (!config.expression) return value;
             try {
                 return new Function('value', 'row', `return (${config.expression})`)(value, context);
@@ -84,7 +84,7 @@ const resolveTransform = (
                 return value;
             }
 
-        case TransformType.DATE_FORMAT:
+        case TransformType.date_format:
             if (!value) return value;
             try {
                 const d = new Date(value as any);
@@ -99,7 +99,7 @@ const resolveTransform = (
                 return value;
             }
 
-        case TransformType.NUMBER_FORMAT: {
+        case TransformType.number_format: {
             const num = Number(value);
             if (isNaN(num)) return value;
             if (config.precision != null) return Number(num.toFixed(config.precision));
@@ -145,72 +145,116 @@ export class MappingEngine {
         if (!MappingEngine.isValidSchema(schema)) return base;
 
         const output: AnyRecord = {};
-        const sourcesToRemove = new Set<string>();
-        let rawInput = MappingEngine.getRawInput(input, base);
+        const rawInput = MappingEngine.getRawInput(input, base);
+        const keyAliasMap = MappingEngine.buildKeyAliasMap(rawInput, schema!);
 
-        // ✅ Fix: remap source paths to match actual data structure
-        // Find what top-level keys the schema sources expect vs what rawInput actually has
-        rawInput = MappingEngine.remapInputKeys(rawInput, schema!);
+        const properties = schema!.properties ?? {};
 
-        console.log('[schemaTransform] remapped rawInput:', JSON.stringify(rawInput)?.slice(0, 500));
+        // ✅ Find all keys that have child [] mappings — e.g. "users" if "users[].id" exists
+        const keysWithArrayChildren = new Set<string>();
+        for (const targetPath of Object.keys(properties)) {
+            if (targetPath.includes('[]')) {
+                const parentKey = targetPath.split('[]')[0]; // "users[].id" → "users"
+                keysWithArrayChildren.add(parentKey);
+            }
+        }
+        console.log('[schemaTransform] keysWithArrayChildren:', keysWithArrayChildren);
 
-        for (const [targetPath, prop] of Object.entries(schema!.properties ?? {})) {
+        for (const [targetPath, prop] of Object.entries(properties)) {
             if (MappingEngine.skipInvalidProperty(prop, targetPath)) continue;
 
-            if (prop.source.includes("[]")) {
-                const [arrayPath, field] = prop.source.split("[].");
-                const arr = _.get(rawInput, arrayPath);
-                if (!Array.isArray(arr)) continue;
-                const values = arr.map((item: AnyRecord) => _.get(item, field));
-                _.set(output, targetPath, values);
-                sourcesToRemove.add(arrayPath);
+            // ✅ Skip plain "users" if "users[].x" mappings exist — avoid overwriting array items
+            const isRedundantParent = keysWithArrayChildren.has(targetPath) && !targetPath.includes('[]');
+            if (isRedundantParent) {
+                console.log(`[schemaTransform] Skipping redundant parent key "${targetPath}"`);
                 continue;
             }
 
-            const value = MappingEngine.resolvePropertyValue(prop, rawInput, base);
+            const resolvedSource = MappingEngine.remapSourcePath(prop.source, keyAliasMap);
+            const resolvedProp = resolvedSource !== prop.source
+                ? { ...prop, source: resolvedSource }
+                : prop;
+
+            // ✅ Handle array item mapping: "users[].id" → extract field from each item
+            if (resolvedProp.source.includes('[]')) {
+                const [arrayPath, field] = resolvedProp.source.split('[].');
+                const targetArrayPath = targetPath.split('[]')[0]; // "users[].id" → "users"
+                const targetField = targetPath.split('[].')[1];     // "users[].id" → "id"
+
+                const arr = _.get(rawInput, arrayPath);
+                if (!Array.isArray(arr)) continue;
+
+                // ✅ Build/update the array in output preserving other fields per item
+                const existingArr: AnyRecord[] = _.get(output, targetArrayPath) || arr.map(() => ({}));
+                arr.forEach((item: AnyRecord, index: number) => {
+                    if (!existingArr[index]) existingArr[index] = {};
+                    _.set(existingArr[index], targetField, _.get(item, field));
+                });
+
+                _.set(output, targetArrayPath, existingArr);
+                continue;
+            }
+
+            const value = MappingEngine.resolvePropertyValue(resolvedProp, rawInput, base);
             if (!isPresent(value)) continue;
-            MappingEngine.writeProperty(output, targetPath, value, prop.source, sourcesToRemove);
+            _.set(output, targetPath, value);
         }
 
-        MappingEngine.removeSourceKeys(output, sourcesToRemove);
+        console.log('[schemaTransform] output:', JSON.stringify(output)?.slice(0, 300));
         return output;
     }
 
-    // ✅ Detects key mismatches and remaps them
-    // e.g. schema expects "user.id" but rawInput has "data.id" → remap data→user
-    private static remapInputKeys(rawInput: AnyRecord, schema: SchemaDefinition): AnyRecord {
-        // Collect all top-level source keys the schema expects
+    // Builds alias map without mutating rawInput
+    private static buildKeyAliasMap(
+        rawInput: AnyRecord,
+        schema: SchemaDefinition
+    ): Record<string, string> {
+        const aliasMap: Record<string, string> = {};
+
         const expectedTopKeys = new Set<string>();
         for (const prop of Object.values(schema.properties ?? {})) {
             if (prop?.source) {
-                const topKey = prop.source.split('.')[0].replace('[]', '');
+                const topKey = prop.source.split('.')[0].replace(/\[\]/g, '');
                 if (topKey) expectedTopKeys.add(topKey);
             }
         }
 
-        const actualKeys = new Set(Object.keys(rawInput));
-        const result = { ...rawInput };
+        const actualKeys = Object.keys(rawInput);
+        const alreadyMapped = new Set<string>();
 
         for (const expectedKey of expectedTopKeys) {
-            if (!actualKeys.has(expectedKey)) {
-                // This expected key doesn't exist in rawInput
-                // Find a key in rawInput that holds an object and could be the match
-                for (const actualKey of actualKeys) {
-                    if (
-                        typeof rawInput[actualKey] === 'object' &&
-                        rawInput[actualKey] !== null &&
-                        !Array.isArray(rawInput[actualKey]) &&
-                        !expectedTopKeys.has(actualKey) // not already a known key
-                    ) {
-                        console.log(`[MappingEngine] Remapping "${actualKey}" → "${expectedKey}"`);
-                        result[expectedKey] = rawInput[actualKey];
-                        break;
-                    }
-                }
+            if (expectedKey in rawInput) continue; // exists, no remap needed
+
+            // Find first actual key that is an unmapped object and not a known schema key
+            const match = actualKeys.find(actualKey =>
+                !alreadyMapped.has(actualKey) &&
+                !expectedTopKeys.has(actualKey) &&
+                typeof rawInput[actualKey] === 'object' &&
+                rawInput[actualKey] !== null &&
+                !Array.isArray(rawInput[actualKey])
+            );
+
+            if (match) {
+                aliasMap[expectedKey] = match;
+                alreadyMapped.add(match);
+                // console.log(`[MappingEngine] Alias: "${expectedKey}" → "${match}"`);
             }
         }
 
-        return result;
+        return aliasMap;
+    }
+
+    //  Replaces top-level key segment using alias map
+    private static remapSourcePath(
+        sourcePath: string,
+        aliasMap: Record<string, string>
+    ): string {
+        if (!sourcePath || Object.keys(aliasMap).length === 0) return sourcePath;
+        const topKey = sourcePath.split('.')[0].replace(/\[\]/g, '');
+        if (aliasMap[topKey]) {
+            return sourcePath.replace(topKey, aliasMap[topKey]);
+        }
+        return sourcePath;
     }
     static schemaTransformArray(
         items: unknown[],
@@ -235,12 +279,12 @@ export class MappingEngine {
         _.set(obj, path, value);
     }
 
-    static applyReverseMappingProfile(data: any, profile: MappingProfile): any {
+    static applyReverseMappingProfile(data: any, profile: MappingProfile & { fieldMappings?: FieldMapping[] }): any {
         if (!profile?.fieldMappings?.length) {
             return data;
         }
 
-        const reverseMappings: FieldMapping[] = profile.fieldMappings.map(fm => ({
+        const reverseMappings: FieldMapping[] = profile.fieldMappings!.map(fm => ({
             sourceField: fm.myField,
             myField: fm.sourceField || fm.myField,
             transform: fm.transform,
@@ -269,83 +313,92 @@ export class MappingEngine {
             myResponseRootPath = undefined
         } = profileConfig;
 
-        // ✅ Strips the collection prefix: "users[].visitor.name" → "visitor.name"
-        // But also handles "users[].name" → "name" (flat field, no sub-nesting)
+        // ─── STRIP ARRAY PREFIX ───────────────────────────────────────────────
         const stripArrayPrefix = (path: string): string => {
             if (!path) return '';
-            // Match "anything[]." at the start and return everything after
             const match = path.match(/^[^[]+\[\]\.(.+)$/);
             if (match) return match[1];
-            // If path is just "something[]" with no sub-field
             if (/^[^[]+\[\]$/.test(path)) return '';
             return path;
         };
 
-        // ✅ Determine root - auto-detect array under any top-level key
-        let root = externalData;
+        // ─── RESOLVE ROOT ─────────────────────────────────────────────────────
+        let root: any = externalData;
+
         if (responseRootPath) {
             root = MappingEngine.getNestedValue(externalData, responseRootPath);
-        } else if (Array.isArray(externalData?.data)) {
-            root = externalData.data;
-        } else if (!Array.isArray(externalData)) {
-            // Auto-find the first array in top-level keys (handles "users", "items", etc.)
-            const firstArrayKey = Object.keys(externalData || {}).find(k => Array.isArray(externalData[k]));
+        } else if (!Array.isArray(externalData) && externalData && typeof externalData === 'object') {
+            const firstArrayKey = Object.keys(externalData).find(k => Array.isArray(externalData[k]));
             if (firstArrayKey) root = externalData[firstArrayKey];
         }
 
         if (root == null) {
-            console.warn('[MappingEngine] Root data is null/empty. Check responseRootPath:', responseRootPath);
+            console.warn('[MappingEngine] Root is null. Check responseRootPath:', responseRootPath);
             return null;
         }
 
-        const mappings = [...fieldMappings].sort((a, b) => a.order - b.order);
+        if (!fieldMappings?.length) return root;
 
-        if (mappings.length === 0) {
-            return root;
+        const sortedMappings = [...fieldMappings].sort((a, b) => a.order - b.order);
+
+        // ─── CLASSIFY MAPPINGS ────────────────────────────────────────────────
+        // arrayParentKeys: keys that have child [] mappings
+        // e.g. "users[].id" exists → "users" is an array parent key
+        const arrayParentKeys = new Map<string, string>(); // sourceParent → targetParent
+        for (const fm of sortedMappings) {
+            if (fm.sourceField?.includes('[]')) {
+                const sourceParent = fm.sourceField.split('[]')[0];  // "users[].id" → "users"
+                const targetParent = fm.myField?.split('[]')[0] ?? sourceParent; // "data[].id" → "data"
+                arrayParentKeys.set(sourceParent, targetParent);
+            }
         }
 
-        // ✅ Pre-compute stripped paths once
-        const normalizedMappings = mappings.map(fm => {
-            const strippedSource = stripArrayPrefix(fm.sourceField || '');
-            const strippedTarget = stripArrayPrefix(fm.myField || '');
+        // Split into:
+        // - parentMappings: plain "users → users" where "users[].*" children exist
+        // - rowMappings: everything else (including "users[].id" etc.)
+        const parentMappings: FieldMapping[] = [];
+        const rowMappings: FieldMapping[] = [];
 
-            console.log(`[Mapping] "${fm.sourceField}" → stripped source: "${strippedSource}"`);
-            console.log(`[Mapping] "${fm.myField}" → stripped target: "${strippedTarget}"`);
+        for (const fm of sortedMappings) {
+            const isArrayParent =
+                !fm.sourceField?.includes('[]') &&
+                arrayParentKeys.has(fm.sourceField ?? '');
 
-            return {
-                ...fm,
-                strippedSource,
-                strippedTarget,
-            };
-        });
+            if (isArrayParent) {
+                parentMappings.push(fm);
+            } else {
+                rowMappings.push(fm);
+            }
+        }
 
-        const allowedFullPaths = new Set(normalizedMappings.map(m => m.strippedTarget).filter(Boolean));
+        // ─── NORMALIZE ROW MAPPINGS ───────────────────────────────────────────
+        const normalizedMappings = rowMappings.map(fm => ({
+            ...fm,
+            strippedSource: stripArrayPrefix(fm.sourceField ?? ''),
+            strippedTarget: stripArrayPrefix(fm.myField ?? ''),
+        }));
 
+        const allowedFullPaths = new Set(
+            normalizedMappings.map(m => m.strippedTarget).filter(Boolean)
+        );
+
+        // ─── MAP SINGLE ROW ───────────────────────────────────────────────────
         const mapRow = (row: any): any => {
             const result: any = {};
 
             for (const fm of normalizedMappings) {
                 const { strippedSource, strippedTarget } = fm;
-
                 if (!strippedTarget) continue;
 
-                // ✅ Read from flat source field (e.g., "name", "email", "id")
                 const rawValue = strippedSource
                     ? MappingEngine.getNestedValue(row, strippedSource)
                     : undefined;
-                // console.log('strippedSource:', JSON.stringify(strippedSource));
-                // console.log('strippedTarget:', JSON.stringify(strippedTarget));
-                // console.log('rawValue:', JSON.stringify(rawValue));
 
-
-                console.log(`[Row] Read "${strippedSource}" = ${JSON.stringify(rawValue)} → Write to "${strippedTarget}"`);
-
-                let transformed = rawValue;
-
+                let transformed: any;
                 if (
                     fm.transform &&
-                    fm.transform !== TransformType.DIRECT &&
-                    fm.transform !== TransformType.RENAME
+                    fm.transform !== TransformType.direct &&
+                    fm.transform !== TransformType.rename
                 ) {
                     transformed = resolveTransform(rawValue, fm.transform, fm.transformConfig, row);
                 } else {
@@ -356,24 +409,47 @@ export class MappingEngine {
                     throw new Error(`Required field "${fm.myField}" is missing or empty`);
                 }
 
-                // ✅ Write to nested target (e.g., "visitor.name" creates { visitor: { name: ... } })
                 MappingEngine.setNestedValue(result, strippedTarget, transformed);
             }
 
-            console.log(`[Row] Final result:`, JSON.stringify(result));
-
-            return strictMode ? MappingEngine.applyStrictFilter(result, allowedFullPaths) : result;
+            return strictMode
+                ? MappingEngine.applyStrictFilter(result, allowedFullPaths)
+                : result;
         };
 
-        const mappedData = Array.isArray(root) ? root.map(mapRow) : mapRow(root);
+        // ─── MAP ALL ROWS ─────────────────────────────────────────────────────
+        const mappedRows = Array.isArray(root) ? root.map(mapRow) : mapRow(root);
 
-        if (myResponseRootPath) {
+        // ─── WRAP WITH PARENT MAPPINGS ────────────────────────────────────────
+        // If parent mappings exist e.g. "users → users", wrap mapped rows inside
+        // { users: [...mappedRows] } using the target key from the parent mapping
+        if (parentMappings.length > 0) {
             const finalResult: any = {};
-            MappingEngine.setNestedValue(finalResult, myResponseRootPath, mappedData);
+
+            for (const pm of parentMappings) {
+                const targetKey = pm.myField ?? pm.sourceField!;
+                console.log(`[MappingEngine] Wrapping mapped array into "${targetKey}"`);
+                MappingEngine.setNestedValue(finalResult, targetKey, mappedRows);
+            }
+
+            // Also apply myResponseRootPath on top if set
+            if (myResponseRootPath) {
+                const wrapped: any = {};
+                MappingEngine.setNestedValue(wrapped, myResponseRootPath, finalResult);
+                return wrapped;
+            }
+
             return finalResult;
         }
 
-        return mappedData;
+        // ─── WRAP IN myResponseRootPath IF SET ───────────────────────────────
+        if (myResponseRootPath) {
+            const finalResult: any = {};
+            MappingEngine.setNestedValue(finalResult, myResponseRootPath, mappedRows);
+            return finalResult;
+        }
+
+        return mappedRows;
     }
 
     private static applyStrictFilter(data: any, allowedPaths: Set<string>): any {
@@ -492,11 +568,14 @@ export class MappingEngine {
     ): void {
         if (sourcePath.includes("[]")) {
             const [arrayPath] = sourcePath.split("[].");
+            console.log(`[MappingEngine] Found array path: ${arrayPath}`);
             sourcesToRemove.add(arrayPath);
         }
+        console.log(`[MappingEngine] Setting value for "${targetPath}":`, value, targetPath, output);
         _.set(output, targetPath, value);
 
         if (sourcePath !== targetPath) {
+            console.log(`[MappingEngine] Moving value from "${sourcePath}" to "${targetPath}"`);
             sourcesToRemove.add(sourcePath);
         }
     }

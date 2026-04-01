@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Pool } from 'pg';
 import { DbAdapter } from './db-adapter.interface';
-import { Connection } from '../../connections/connection.entity';
+import { Connection } from '@prisma/client';
 
 @Injectable()
 export class PostgresAdapter implements DbAdapter {

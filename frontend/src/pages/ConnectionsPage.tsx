@@ -55,6 +55,8 @@ export default function ConnectionsPage() {
   const closeModal = () => { setOpen(false); setEditing(null); setForm(EMPTY); };
 
   const handleSubmit = () => {
+    console.log(form);
+
     if (!form.name?.trim()) return toast.error('Name is required');
     if (editing) updateMutation.mutate({ id: editing.id, data: form });
     else createMutation.mutate(form);
@@ -192,11 +194,11 @@ export default function ConnectionsPage() {
             <div>
               <label className="label">Type</label>
               <select className="select" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value as ConnectionType }))}>
-                <option value="rest_api">REST API</option>
-                <option value="graphql">GraphQL</option>
-                <option value="database">Database</option>
-                <option value="grpc">gRPC</option>
-                <option value="websocket">WebSocket</option>
+                <option value="REST_API">REST_API</option>
+                <option value="GRAPHQL">GRAPHQL</option>
+                <option value="DATABASE">DATABASE</option>
+                <option value="GRPC">GRPC</option>
+                <option value="WEBSOCKET">WEBSOCKET</option>
               </select>
             </div>
             <div>

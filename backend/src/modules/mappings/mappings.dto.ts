@@ -1,7 +1,7 @@
 import { IsString, IsOptional, IsEnum, IsBoolean, IsNotEmpty, IsUUID, IsNumber, IsArray, ValidateNested } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { TransformType } from './field-mapping.entity';
+import { TransformType } from '@prisma/client';
 
 export class CreateFieldMappingDto {
   @ApiProperty() @IsString() @IsNotEmpty() myField: string;

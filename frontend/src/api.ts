@@ -22,10 +22,10 @@ api.interceptors.response.use(
   }
 );
 
-export type ConnectionType = 'rest_api' | 'graphql' | 'database' | 'grpc' | 'websocket';
-export type AuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'oauth2';
+export type ConnectionType = 'REST_API' | 'GRAPHQL' | 'DATABASE' | 'GRPC' | 'WEBSOCKET';
+export type AuthType = 'NONE' | 'API_KEY' | 'BEARER' | 'BASIC' | 'OAUTH2';
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-export type TransformType = 'direct' | 'rename' | 'static' | 'template' | 'js_expr' | 'date_format' | 'number_format';
+export type TransformType = 'DIRECT' | 'RENAME' | 'STATIC' | 'TEMPLATE' | 'JS_EXPRESSION' | 'DATE_FORMAT' | 'NUMBER_FORMAT';
 
 export interface Connection {
   id: string; name: string; description?: string;
@@ -85,6 +85,7 @@ export interface Endpoint {
   internalPath: string;
   externalPath?: string;
   databaseQuery?: string;
+  pathParams?: string[] | string;
   method?: HttpMethod;
   mode: GatewayMode;
   requestSchema?: string;
@@ -113,8 +114,40 @@ export const sourcesApi = {
   list: (connectionId?: string) =>
     api.get<ApiResponse<Source[]>>('/sources', { params: connectionId ? { connectionId } : {} }).then(r => r.data!.data!),
   get: (id: string) => api.get<ApiResponse<Source>>(`/sources/${id}`).then(r => r.data!.data!),
-  create: (data: Partial<Source>) => api.post<ApiResponse<Source>>('/sources', data).then(r => r.data!.data!),
-  update: (id: string, data: Partial<Source>) => api.put<ApiResponse<Source>>(`/sources/${id}`, data).then(r => r.data!.data!),
+  create: (data: Partial<Source>) => {
+    const sourceData = {
+      name: data.name,
+      description: data.description,
+      path: data.path,
+      method: data.method,
+      headers: data.headers,
+      queryParams: data.queryParams,
+      bodyTemplate: data.bodyTemplate,
+      responseSchema: data.responseSchema,
+      isMiddleware: data.isMiddleware,
+      connectionId: data.connectionId,
+      dbQuery: data.dbQuery,
+      dbDriver: data.dbDriver,
+    };
+    return api.post<ApiResponse<Source>>('/sources', sourceData).then(r => r.data!.data!);
+  },
+  update: (id: string, data: Partial<Source>) => {
+    const sourceData = {
+      name: data.name,
+      description: data.description,
+      path: data.path,
+      method: data.method,
+      headers: data.headers,
+      queryParams: data.queryParams,
+      bodyTemplate: data.bodyTemplate,
+      responseSchema: data.responseSchema,
+      isMiddleware: data.isMiddleware,
+      connectionId: data.connectionId,
+      dbQuery: data.dbQuery,
+      dbDriver: data.dbDriver,
+    };
+    return api.put<ApiResponse<Source>>(`/sources/${id}`, sourceData).then(r => r.data!.data!);
+  },
   delete: (id: string) => api.delete<ApiResponse<void>>(`/sources/${id}`).then(r => r.data!.data!),
   introspect: (id: string) => api.post<ApiResponse<any>>(`/sources/${id}/introspect`).then(r => r.data!.data!),
   getTables: (connectionId: string) => api.get<ApiResponse<string[]>>('/sources/tables/${connectionId}').then(r => r.data!.data!),
@@ -154,6 +187,10 @@ export const proxyApi = {
     api.post(`/proxy/endpoint/${endpointId}`, opts).then(r => r.data!),
   test: (type: string, id: string, opts: any = {}) =>
     api.post(`/proxy/test/${type}/${id}`, opts).then(r => r.data!.data!),
+  
+  // ✅ NEW: Schema generation from proxy test
+  generateSchema: (params: {type: string, id: string, method?: string, path?: string}) =>
+    api.post('/proxy/generate-schema', params).then(r => r.data!.data!),
   logs: (profileId?: string) =>
     api.get<ApiResponse<ProxyLog[]>>('/proxy/logs', { params: profileId ? { profileId } : {} }).then(r => r.data!.data!),
 };
@@ -184,7 +221,7 @@ export const gatewayApi = {
 
 
 // Async Jobs
-export type JobStatus = 'pending' | 'running' | 'success' | 'failed';
+export type JobStatus = 'PENDING' | 'RUNNING' | 'SUCCESS' | 'FAILED';
 
 export interface AsyncJob {
   id: string;

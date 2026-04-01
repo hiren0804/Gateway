@@ -28,7 +28,7 @@ export default function SourcesPage() {
   const [filterConn, setFilterConn] = useState('');
 
   const { data: sources = [], isLoading } = useQuery({ queryKey: ['sources'], queryFn: () => sourcesApi.list() });
-  const { data: connections = [] } = useQuery({ queryKey: ['connections'], queryFn: connectionsApi.list });
+const { data: connections = [] as Connection[] } = useQuery({ queryKey: ['connections'], queryFn: () => connectionsApi.list() as Promise<Connection[]> });
 
   const createMut = useMutation({
     mutationFn: sourcesApi.create,
@@ -51,10 +51,54 @@ export default function SourcesPage() {
   const closeModal = () => { setOpen(false); setEditing(null); setForm(EMPTY); };
 
 const selectedConnection = connections.find(c => c.id === form.connectionId);
+  const isDbConnection = selectedConnection?.type === 'DATABASE';
 
-  const isDbConnection = selectedConnection?.type === 'database';
+  const tryParse = (s?: string) => {
+    try { return s ? JSON.parse(s) : {}; } catch { return {}; }
+  };
 
-  const { data: tables = [] } = useQuery({
+  const authFields: Record<string, JSX.Element | null> = {
+    'NONE': null,
+    'BEARER': (
+      <div>
+        <label className="label opacity-70">Bearer Token (from connection)</label>
+        <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.token ?? ''} readOnly />
+      </div>
+    ),
+    'API_KEY': (
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="label opacity-70">Header (from connection)</label>
+          <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.headerName ?? ''} readOnly />
+        </div>
+        <div>
+          <label className="label opacity-70">Key (from connection)</label>
+          <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.key ?? ''} readOnly />
+        </div>
+      </div>
+    ),
+    'BASIC': (
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="label opacity-70">Username (from connection)</label>
+          <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.username ?? ''} readOnly />
+        </div>
+        <div>
+          <label className="label opacity-70">Password (from connection)</label>
+          <input type="password" className="input bg-slate-50" value="***" readOnly />
+        </div>
+      </div>
+    ),
+    'OAUTH2': (
+      <div>
+        <label className="label opacity-70">Token (from connection)</label>
+        <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.token?.substring(0,20) + '...' ?? ''} readOnly />
+      </div>
+    ),
+  } as const;
+
+  const showAuthSection = !!selectedConnection && selectedConnection.authType && selectedConnection.authType !== 'NONE';
+    const { data: tables = [] } = useQuery({
     queryKey: ['tables', form.connectionId],
     queryFn: () => sourcesApi.getTables(form.connectionId!),
     enabled: !!form.connectionId && isDbConnection,
@@ -128,14 +172,14 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
             const schema: SchemaField[] = src.responseSchema ? JSON.parse(src.responseSchema) : [];
             const isSchemaOpen = schemaOpen === src.id;
             const connType = src.connection?.type;
-            const icon = connType === 'database' ? Database : Code;
-            const label = connType === 'database' ? 'DB' : src.method;
+            const icon = connType === 'DATABASE' ? Database : Code;
+            const label = connType === 'DATABASE' ? 'DB' : src.method;
             return (
               <div key={src.id} className="card">
                 <div className="flex items-center gap-3 p-4">
                   <span className={clsx('badge text-[11px] font-mono font-semibold p-1.5 rounded-lg', 
-                    connType === 'database' ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-lg' : `method-${src.method}`)}>
-                    {connType === 'database' ? <Database size={12} /> : label}
+                    connType === 'DATABASE' ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-lg' : `method-${src.method}`)}>
+                    {connType === 'DATABASE' ? <Database size={12} /> : label}
                   </span>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
@@ -143,7 +187,7 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
                       {src.isMiddleware && <span className="badge badge-purple text-[10px]">middleware</span>}
                     </div>
                     <p className="text-xs text-slate-400 font-mono mt-0.5 truncate">
-                      {connType === 'database' ? src.dbQuery?.substring(0, 50) + '...' : `${src.connection?.baseUrl || ''}${src.path}`}
+                      {connType === 'DATABASE' ? src.dbQuery?.substring(0, 50) + '...' : `${src.connection?.baseUrl || ''}${src.path}`}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -202,11 +246,13 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
               <label className="label">Connection *</label>
               <select className="select" value={form.connectionId ?? ''} onChange={e => {
                 const connId = e.target.value;
-                setForm(f => ({ ...f, connectionId: connId, path: '', dbQuery: '', method: 'GET' }));
+                setForm(f => ({ ...f, connectionId: connId, path: '', dbQuery: '', method: 'GET' as HttpMethod }));
               }}>
                 <option value="">Select connection</option>
-                {connections.map(c => (
-                  <option key={c.id} value={c.id}>{c.name} {c.type === 'database' ? `(${c.dbDriver})` : ''}</option>
+                {connections.map((c: Connection) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.type.replace('_', ' ')})
+                  </option>
                 ))}
               </select>
             </div>

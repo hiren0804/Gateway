@@ -1,9 +1,7 @@
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { Connection, ConnectionType } from '../connections/connection.entity';
+import { PrismaService } from '../../prisma/prisma.service';
+import { ConnectionType, Connection } from '@prisma/client';
 import { DbAdapter } from './adapters/db-adapter.interface';
-
 import { GatewayException } from '../exceptions/gateway.exception';
 import { ErrorCode } from '../exceptions/error-codes.enum';
 import { PostgresAdapter } from './adapters/postgres.adapter';
@@ -16,13 +14,12 @@ export class ConnectionRegistryService implements OnModuleInit {
   private adapters = new Map<string, DbAdapter | null>();
 
   constructor(
-    @InjectRepository(Connection)
-    private connectionRepository: Repository<Connection>,
+    private prisma: PrismaService,
   ) {}
 
   async onModuleInit() {
-    const dbConnections = await this.connectionRepository.find({
-      where: { type: ConnectionType.DATABASE, isActive: true },
+    const dbConnections = await this.prisma.connection.findMany({
+      where: { type: 'database', isActive: true },
     });
 
     for (const conn of dbConnections) {
@@ -113,3 +110,4 @@ export class ConnectionRegistryService implements OnModuleInit {
     );
   }
 }
+

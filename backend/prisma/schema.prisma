@@ -1,0 +1,192 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+    // url      = env("DATABASE_URL")
+}
+
+model Connection {
+  id              String   @id @default(uuid())
+  name            String
+  description     String?
+  type            ConnectionType @default(rest_api)
+  baseUrl         String?
+  authType        AuthType @default(none)
+  authPriority    String?
+  authConfig      String?
+  defaultHeaders  String?
+  dbDriver        String?
+  dbConnectionString String?
+  isActive        Boolean  @default(true)
+  color           String?
+  icon            String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  sources         Source[]
+  endpoints       Endpoint[] @relation("ConnectionToEndpoint")
+
+  @@map("connections")
+}
+
+model Source {
+  id              String   @id @default(uuid())
+  name            String
+  description     String?
+  path            String?
+  dbQuery         String?
+  method          HttpMethod?
+  dbDriver        String?
+  headers         String?
+  queryParams     String?
+  bodyTemplate    String?
+  responseSchema  String?
+  requestSchema   String?
+  sampleRequest   String?
+  isMiddleware    Boolean  @default(false)
+  connectionId    String
+  connection      Connection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  mappingProfilesMy MappingProfile[] @relation("MySourceMappingProfiles")
+  mappingProfilesExternal MappingProfile[] @relation("ExternalSourceMappingProfiles")
+
+  @@map("sources")
+}
+
+model MappingProfile {
+  id                    String        @id @default(uuid())
+  name                  String
+  internalPath          String?
+  description           String?
+  mySourceId            String?
+  externalSourceId      String?
+  responseRootPath      String?
+  myResponseRootPath    String?
+  isActive              Boolean       @default(true)
+  strictMode            Boolean       @default(true)
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  mySource              Source?       @relation("MySourceMappingProfiles", fields: [mySourceId], references: [id], onDelete: SetNull)
+  externalSource        Source?       @relation("ExternalSourceMappingProfiles", fields: [externalSourceId], references: [id], onDelete: SetNull)
+  fieldMappings         FieldMapping[]
+
+  @@map("mapping_profiles")
+}
+
+model FieldMapping {
+  id               String         @id @default(uuid())
+  myField          String
+  sourceField      String?
+  transform        TransformType  @default(rename)
+  transformConfig  String?
+  required         Boolean        @default(false)
+  defaultValue     String?
+  order            Int            @default(0)
+  profileId        String
+  profile          MappingProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  createdAt        DateTime       @default(now())
+
+  @@map("field_mappings")
+}
+
+model ProxyLog {
+  id             String  @id @default(uuid())
+  profileId      String?
+  url            String?
+  method         String?
+  externalStatus Int     @default(0)
+  latencyMs      Int     @default(0)
+  success        Boolean @default(true)
+  endpointId     String?
+  error          String?
+  authDecisions  String?
+  createdAt      DateTime @default(now())
+
+  @@map("proxy_logs")
+}
+
+model Endpoint {
+  id               String   @id @default(uuid())
+  name             String
+  connectionId     String
+  internalPath     String
+  externalPath     String
+  method           String   @default("GET")
+  mode             String   @default("sync")
+  requestSchema    Json?
+  responseSchema   Json?
+  targetType       String?
+  pathParams       Json?
+  databaseQuery    String?
+  strictOutput     Boolean  @default(true)
+  noEnvelope       Boolean  @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  connection       Connection @relation("ConnectionToEndpoint", fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@map("endpoints")
+}
+
+model AsyncJob {
+  id            String     @id @default(uuid())
+  targetType    String
+  targetId      String
+  status        JobStatus  @default(PENDING)
+  requestPayload String?
+  result        String?
+  error         String?
+  latencyMs     Int?
+  createdAt     DateTime   @default(now())
+  completedAt   DateTime   @updatedAt
+
+  @@map("async_jobs")
+}
+
+enum ConnectionType {
+  rest_api
+  graphql
+  database
+  grpc
+  websocket
+}
+
+enum AuthType {
+  none
+  api_key
+  bearer
+  basic
+  oauth2
+}
+
+enum HttpMethod {
+  GET
+  POST
+  PUT
+  PATCH
+  DELETE
+}
+
+enum TransformType {
+  direct
+  rename
+  static
+  template
+  js_expression
+  date_format
+  number_format
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+}
