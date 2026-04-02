@@ -2,7 +2,6 @@ import { Module, forwardRef } from '@nestjs/common';
 // Removed non-existent PrismaModule
 // Removed non-existent proxy-log.entity (use Prisma ProxyLog)
 import { ProxyService } from './proxy.service';
-import { ProxyTesterService } from './proxy-tester.service';
 import { ProxyExecutionEngine } from './proxy-execution.engine';
 import { ProxyController } from './proxy.controller';
 import { ProxyAuthMiddleware } from './proxy-auth.middleware';
@@ -24,8 +23,8 @@ import { AsyncJobModule } from '../async-job/async-job.module';
     forwardRef(() => AsyncJobModule),  
     forwardRef(() => GatewayModule),
   ],
-  providers: [ProxyService, ProxyTesterService, ProxyExecutionEngine, ProxyAuthMiddleware],
+  providers: [ProxyService, ProxyService, ProxyExecutionEngine, ProxyAuthMiddleware],
   controllers: [ProxyController],
-  exports: [ProxyService, ProxyTesterService],
+  exports: [ProxyService, ProxyService],
 })
 export class ProxyModule {}

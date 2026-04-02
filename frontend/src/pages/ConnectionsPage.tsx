@@ -120,7 +120,7 @@ export default function ConnectionsPage() {
 
       {isLoading ? (
         <div className="flex items-center justify-center h-40"><Loader2 size={20} className="animate-spin text-slate-400" /></div>
-      ) : connections.length === 0 ? (
+      ) : connections?.length === 0 ? (
         <div className="card p-12 text-center">
           <Plug size={32} className="text-slate-300 mx-auto mb-3" />
           <p className="text-slate-500 font-medium">No connections yet</p>
@@ -129,7 +129,7 @@ export default function ConnectionsPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {connections.map(conn => {
+          {connections?.map(conn => {
             const Icon = TYPE_ICONS[conn.type] ?? Plug;
             const test = testResults[conn.id];
             return (
@@ -194,11 +194,11 @@ export default function ConnectionsPage() {
             <div>
               <label className="label">Type</label>
               <select className="select" value={form.type} onChange={e => setForm(f => ({ ...f, type: e.target.value as ConnectionType }))}>
-                <option value="REST_API">REST_API</option>
-                <option value="GRAPHQL">GRAPHQL</option>
-                <option value="DATABASE">DATABASE</option>
-                <option value="GRPC">GRPC</option>
-                <option value="WEBSOCKET">WEBSOCKET</option>
+                <option value="rest_api">REST_API</option>
+                <option value="graphql">GRAPHQL</option>
+                <option value="database">DATABASE</option>
+                <option value="grpc">GRPC</option>
+                <option value="websocket">WEBSOCKET</option>
               </select>
             </div>
             <div>
@@ -226,7 +226,7 @@ export default function ConnectionsPage() {
                   <option value="basic">Basic Auth</option>
                   <option value="oauth2">OAuth2</option>
                 </select>
-                {authFields[form.authType ?? 'none']}
+                {authFields[(form.authType ?? 'none') as AuthType]}
               </div>
               <div>
                 <label className="label">Default Headers (JSON)</label>

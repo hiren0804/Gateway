@@ -3,12 +3,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Loader2, Trash2, Edit2, Search, RefreshCw, ChevronDown, ChevronRight, Code, Database, Play } from 'lucide-react';
 import toast from 'react-hot-toast';
 import clsx from 'clsx';
-import { sourcesApi, connectionsApi, Source, HttpMethod } from '../api';
+import { sourcesApi, connectionsApi, Source, HttpMethod, Connection } from '../api';
 import Modal from '../components/Modal';
 import { SchemaField, SourceExtended } from '../types/schema';
 
 declare module '../api' {
-  interface Source extends SourceExtended {}
+  interface Source extends SourceExtended { }
 }
 
 const METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -28,7 +28,7 @@ export default function SourcesPage() {
   const [filterConn, setFilterConn] = useState('');
 
   const { data: sources = [], isLoading } = useQuery({ queryKey: ['sources'], queryFn: () => sourcesApi.list() });
-const { data: connections = [] as Connection[] } = useQuery({ queryKey: ['connections'], queryFn: () => connectionsApi.list() as Promise<Connection[]> });
+  const { data: connections = [] as Connection[] } = useQuery({ queryKey: ['connections'], queryFn: () => connectionsApi.list() as Promise<Connection[]> });
 
   const createMut = useMutation({
     mutationFn: sourcesApi.create,
@@ -50,22 +50,22 @@ const { data: connections = [] as Connection[] } = useQuery({ queryKey: ['connec
   const openEdit = (s: Source) => { setEditing(s); setForm(s); setOpen(true); };
   const closeModal = () => { setOpen(false); setEditing(null); setForm(EMPTY); };
 
-const selectedConnection = connections.find(c => c.id === form.connectionId);
-  const isDbConnection = selectedConnection?.type === 'DATABASE';
+  const selectedConnection = connections.find(c => c.id === form.connectionId);
+  const isDbConnection = selectedConnection?.type === 'database';
 
   const tryParse = (s?: string) => {
     try { return s ? JSON.parse(s) : {}; } catch { return {}; }
   };
 
   const authFields: Record<string, JSX.Element | null> = {
-    'NONE': null,
-    'BEARER': (
+    'none': null,
+    'bearer': (
       <div>
         <label className="label opacity-70">Bearer Token (from connection)</label>
         <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.token ?? ''} readOnly />
       </div>
     ),
-    'API_KEY': (
+    'api_key': (
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="label opacity-70">Header (from connection)</label>
@@ -77,7 +77,7 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
         </div>
       </div>
     ),
-    'BASIC': (
+    'basic': (
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="label opacity-70">Username (from connection)</label>
@@ -89,20 +89,22 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
         </div>
       </div>
     ),
-    'OAUTH2': (
+    'oauth2': (
       <div>
         <label className="label opacity-70">Token (from connection)</label>
-        <input className="input bg-slate-50" value={tryParse(selectedConnection?.authConfig)?.token?.substring(0,20) + '...' ?? ''} readOnly />
+        <input className="input bg-slate-50" value={(tryParse(selectedConnection?.authConfig)?.token ?? '')?.substring(0, 20) + '...'} readOnly />
       </div>
     ),
   } as const;
 
-  const showAuthSection = !!selectedConnection && selectedConnection.authType && selectedConnection.authType !== 'NONE';
-    const { data: tables = [] } = useQuery({
+  const showAuthSection = !!selectedConnection && selectedConnection.authType && selectedConnection.authType !== 'none';
+  const { data: tables = [] } = useQuery({
     queryKey: ['tables', form.connectionId],
     queryFn: () => sourcesApi.getTables(form.connectionId!),
     enabled: !!form.connectionId && isDbConnection,
   });
+  console.log(tables);
+
 
   const handleSubmit = () => {
     if (!form.name?.trim()) return toast.error('Name required');
@@ -172,14 +174,14 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
             const schema: SchemaField[] = src.responseSchema ? JSON.parse(src.responseSchema) : [];
             const isSchemaOpen = schemaOpen === src.id;
             const connType = src.connection?.type;
-            const icon = connType === 'DATABASE' ? Database : Code;
-            const label = connType === 'DATABASE' ? 'DB' : src.method;
+            const icon = connType === 'database' ? Database : Code;
+            const label = connType === 'database' ? 'DB' : src.method;
             return (
               <div key={src.id} className="card">
                 <div className="flex items-center gap-3 p-4">
-                  <span className={clsx('badge text-[11px] font-mono font-semibold p-1.5 rounded-lg', 
-                    connType === 'DATABASE' ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-lg' : `method-${src.method}`)}>
-                    {connType === 'DATABASE' ? <Database size={12} /> : label}
+                  <span className={clsx('badge text-[11px] font-mono font-semibold p-1.5 rounded-lg',
+                    connType === 'database' ? 'bg-gradient-to-r from-blue-500 to-indigo-600 text-white shadow-lg' : `method-${src.method}`)}>
+                    {connType === 'database' ? <Database size={12} /> : label}
                   </span>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2">
@@ -187,7 +189,7 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
                       {src.isMiddleware && <span className="badge badge-purple text-[10px]">middleware</span>}
                     </div>
                     <p className="text-xs text-slate-400 font-mono mt-0.5 truncate">
-                      {connType === 'DATABASE' ? src.dbQuery?.substring(0, 50) + '...' : `${src.connection?.baseUrl || ''}${src.path}`}
+                      {connType === 'database' ? src.dbQuery?.substring(0, 50) + '...' : `${src.connection?.baseUrl || ''}${src.path}`}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -284,7 +286,7 @@ const selectedConnection = connections.find(c => c.id === form.connectionId);
                   <option value="">Select table to auto-generate query</option>
                   {tables.map(table => <option key={table} value={table}>{table}</option>)}
                 </select>
-                <textarea className="input font-mono text-sm resize-vertical h-24" 
+                <textarea className="input font-mono text-sm resize-vertical h-24"
                   placeholder="SELECT * FROM users WHERE status = :status ORDER BY created_at DESC"
                   value={form.dbQuery ?? ''} onChange={e => setForm(f => ({ ...f, dbDriver: selectedConnection?.dbDriver, dbQuery: e.target.value }))} />
                 <p className="text-xs text-slate-500 mt-1">Use <code className="bg-slate-100 px-1 rounded font-mono text-[11px]">:</code> for named params (e.g. <code>:status</code>)</p>

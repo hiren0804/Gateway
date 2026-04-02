@@ -144,47 +144,42 @@ export class MappingEngine {
         const base = MappingEngine.initializeFromInput(input);
         if (!MappingEngine.isValidSchema(schema)) return base;
 
+        const unwrapped = MappingEngine.unwrapRowString(input, schema!);
+        if (unwrapped) {
+            console.log('[schemaTransform] Unwrapped row string:', unwrapped);
+            return unwrapped;
+        }
+
         const output: AnyRecord = {};
         const rawInput = MappingEngine.getRawInput(input, base);
         const keyAliasMap = MappingEngine.buildKeyAliasMap(rawInput, schema!);
-
         const properties = schema!.properties ?? {};
 
-        // ✅ Find all keys that have child [] mappings — e.g. "users" if "users[].id" exists
         const keysWithArrayChildren = new Set<string>();
         for (const targetPath of Object.keys(properties)) {
             if (targetPath.includes('[]')) {
-                const parentKey = targetPath.split('[]')[0]; // "users[].id" → "users"
+                const parentKey = targetPath.split('[]')[0];
                 keysWithArrayChildren.add(parentKey);
             }
         }
-        console.log('[schemaTransform] keysWithArrayChildren:', keysWithArrayChildren);
 
         for (const [targetPath, prop] of Object.entries(properties)) {
             if (MappingEngine.skipInvalidProperty(prop, targetPath)) continue;
 
-            // ✅ Skip plain "users" if "users[].x" mappings exist — avoid overwriting array items
             const isRedundantParent = keysWithArrayChildren.has(targetPath) && !targetPath.includes('[]');
-            if (isRedundantParent) {
-                console.log(`[schemaTransform] Skipping redundant parent key "${targetPath}"`);
-                continue;
-            }
+            if (isRedundantParent) continue;
 
             const resolvedSource = MappingEngine.remapSourcePath(prop.source, keyAliasMap);
-            const resolvedProp = resolvedSource !== prop.source
-                ? { ...prop, source: resolvedSource }
-                : prop;
+            const resolvedProp = resolvedSource !== prop.source ? { ...prop, source: resolvedSource } : prop;
 
-            // ✅ Handle array item mapping: "users[].id" → extract field from each item
             if (resolvedProp.source.includes('[]')) {
                 const [arrayPath, field] = resolvedProp.source.split('[].');
-                const targetArrayPath = targetPath.split('[]')[0]; // "users[].id" → "users"
-                const targetField = targetPath.split('[].')[1];     // "users[].id" → "id"
+                const targetArrayPath = targetPath.split('[]')[0];
+                const targetField = targetPath.split('[].')[1];
 
                 const arr = _.get(rawInput, arrayPath);
                 if (!Array.isArray(arr)) continue;
 
-                // ✅ Build/update the array in output preserving other fields per item
                 const existingArr: AnyRecord[] = _.get(output, targetArrayPath) || arr.map(() => ({}));
                 arr.forEach((item: AnyRecord, index: number) => {
                     if (!existingArr[index]) existingArr[index] = {};
@@ -200,8 +195,45 @@ export class MappingEngine {
             _.set(output, targetPath, value);
         }
 
-        console.log('[schemaTransform] output:', JSON.stringify(output)?.slice(0, 300));
         return output;
+    }
+
+    private static unwrapRowString(input: unknown, schema: SchemaDefinition): AnyRecord | null {
+        const obj = input as AnyRecord;
+
+        if (
+            !obj ||
+            typeof obj !== 'object' ||
+            Object.keys(obj).length !== 1 ||
+            typeof obj['row'] !== 'string'
+        ) return null;
+
+        const rowStr = obj['row'] as string;
+        if (!rowStr.startsWith('(') || !rowStr.endsWith(')')) return null;
+
+        const inner = rowStr.slice(1, -1);
+        const values = inner.split(',').map(v => v.trim());
+
+        // Get only schema entries that match the number of returned values
+        // Don't require exact count match — just map what we have
+        const entries = Object.entries(schema.properties ?? {});
+
+        // Only map first N entries where N = number of values returned
+        const mappableEntries = entries.slice(0, values.length);
+
+        if (mappableEntries.length === 0) return null;
+
+        console.warn(
+            `[schemaTransform] Partial row unwrap: ${values.length} values → mapping first ${mappableEntries.length} schema fields`
+        );
+
+        const result: AnyRecord = {};
+        mappableEntries.forEach(([targetPath], index) => {
+            const val = values[index];
+            _.set(result, targetPath, val === '' ? null : val);
+        });
+
+        return result;
     }
 
     // Builds alias map without mutating rawInput

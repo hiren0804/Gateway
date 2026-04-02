@@ -21,17 +21,17 @@ export class GatewayService {
     private readonly dbRegistry: ConnectionRegistryService,
   ) { }
 
-async processRequestWithEndpoint(gatewayInfo: { fullGatewayPath: string; method: string; integrationName: string }, req: Request) {
+  async processRequestWithEndpoint(gatewayInfo: { fullGatewayPath: string; method: string; integrationName: string }, req: Request) {
     const { fullGatewayPath, method, integrationName } = gatewayInfo;
-    
+
     // Find matching endpoint + extract path parameters
     const matchResult = await this.findMatchingEndpoint(fullGatewayPath, method);
     if (!matchResult) {
       throw new NotFoundException(`No endpoint matches path: ${fullGatewayPath} (${method})`);
     }
-    
+
     const { endpoint, pathParams } = matchResult;
-    
+
     console.log(`[MATCH] ${fullGatewayPath} → ${endpoint.internalPath}`, pathParams);
 
     if (endpoint.mode !== 'sync') throw new BadRequestException('Invalid endpoint mode (only sync supported here)');
@@ -93,7 +93,7 @@ async processRequestWithEndpoint(gatewayInfo: { fullGatewayPath: string; method:
     return mappedData;
   }
 
-private async executeSync(
+  private async executeSync(
     endpoint: any,
     conn: any,
     mappedPayload: any,
@@ -120,7 +120,7 @@ private async executeSync(
         url = url.replace(colonPattern, paramValue).replace(bracePattern, paramValue);
       });
     }
-    
+
     console.log(`[GATEWAY ${endpoint.id}] Templated URL:`, url);
 
     const requestConfig: AxiosRequestConfig = {
@@ -129,7 +129,7 @@ private async executeSync(
       headers: { ...authHeaders.headers, ...originalHeaders },
       timeout: 15000,
     };
-    
+
     if (['POST', 'PUT', 'PATCH'].includes(endpoint.method)) {
       requestConfig.data = mappedPayload;
     } else {
@@ -161,7 +161,6 @@ private async executeSync(
     }
     return { properties, type: 'object' };
   }
-
 
   // ── Introspect: works for BOTH REST and DB ───────────────────────────────
 
@@ -477,12 +476,12 @@ private async executeSync(
     });
   }
 
-private async findMatchingEndpoint(fullPath: string, method: string) {
+  private async findMatchingEndpoint(fullPath: string, method: string) {
     // 1. Try exact static match FIRST (preserve existing)
     let endpoint = await this.prisma.endpoint.findFirst({
-      where: { 
+      where: {
         internalPath: fullPath,
-        method 
+        method
       },
       include: { connection: true }
     });
@@ -492,7 +491,7 @@ private async findMatchingEndpoint(fullPath: string, method: string) {
 
     // 2. Dynamic regex matching
     const candidates = await this.prisma.endpoint.findMany({
-      where: { 
+      where: {
         mode: 'sync',
         method,
         internalPath: { contains: ':' }  // Only dynamic patterns
@@ -514,7 +513,7 @@ private async findMatchingEndpoint(fullPath: string, method: string) {
     // Normalize paths (remove trailing slash)
     const actual = actualPath.replace(/\/$/, '');
     const pattern = patternPath.replace(/\/$/, '');
-    
+
     // Convert pattern to regex: /api/:userId/orders → /^\/api\/([^\/]+)\/orders\/?$/
     const regexStr = pattern
       .split('/')
@@ -525,16 +524,16 @@ private async findMatchingEndpoint(fullPath: string, method: string) {
         return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');  // Escape literals
       })
       .join('\\/');
-    
+
     const regex = new RegExp(`^${regexStr}$`);
     const match = actual.match(regex);
-    
+
     if (!match) return null;
 
     // Extract named params from pattern segments
     const patternParts = pattern.split('/').filter(Boolean);
     const pathParams: Record<string, string> = {};
-    
+
     patternParts.forEach((part, index) => {
       if (part.startsWith(':')) {
         const paramName = part.slice(1);
@@ -545,35 +544,35 @@ private async findMatchingEndpoint(fullPath: string, method: string) {
     return pathParams;
   }
 
-// Helper: filter output to schema-defined fields only
-private filterStrictOutput(data: any, allowedFields: Set<string>): any {
-  if (Array.isArray(data)) {
-    return data.map(item => {
-      const filtered: Record<string, any> = {};
-      Object.keys(item || {}).forEach(key => {
-        if (allowedFields.has(key)) filtered[key] = item[key];
+  // Helper: filter output to schema-defined fields only
+  private filterStrictOutput(data: any, allowedFields: Set<string>): any {
+    if (Array.isArray(data)) {
+      return data.map(item => {
+        const filtered: Record<string, any> = {};
+        Object.keys(item || {}).forEach(key => {
+          if (allowedFields.has(key)) filtered[key] = item[key];
+        });
+        return filtered;
       });
-      return filtered;
+    }
+    const filtered: Record<string, any> = {};
+    Object.keys(data || {}).forEach(key => {
+      if (allowedFields.has(key)) filtered[key] = data[key];
+    });
+    return filtered;
+  }
+
+  async getEndpoint(identifier: string) {
+    return this.prisma.endpoint.findFirst({
+      where: {
+        OR: [
+          { id: identifier },
+          { name: identifier },
+          { internalPath: identifier }
+        ]
+      },
+      include: { connection: true }
     });
   }
-  const filtered: Record<string, any> = {};
-  Object.keys(data || {}).forEach(key => {
-    if (allowedFields.has(key)) filtered[key] = data[key];
-  });
-  return filtered;
-}
-
-async getEndpoint(identifier: string) {
-  return this.prisma.endpoint.findFirst({
-    where: {
-      OR: [
-        { id: identifier },
-        { name: identifier },
-        { internalPath: identifier }
-      ]
-    },
-    include: { connection: true }
-  });
-}
 }
 

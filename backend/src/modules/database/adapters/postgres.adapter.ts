@@ -42,16 +42,16 @@ export class PostgresAdapter implements DbAdapter {
         return result.rows;
     }
 
-async executeRaw(rawQuery: string | object, params: Record<string, any> = {}): Promise<any[]> {
-    if (!this.pool) {
-      throw new Error('Adapter not connected');
+    async executeRaw(rawQuery: string | object, params: Record<string, any> = {}): Promise<any[]> {
+        if (!this.pool) {
+            throw new Error('Adapter not connected');
+        }
+        const queryStr = typeof rawQuery === 'string' ? rawQuery : JSON.stringify(rawQuery);
+        const values = Object.values(params);
+        return this.execute(queryStr, values);
     }
-    const queryStr = typeof rawQuery === 'string' ? rawQuery : JSON.stringify(rawQuery);
-    const values = Object.values(params);
-    return this.execute(queryStr, values);
-  }
 
-  async listTables(): Promise<string[]> {
+    async listTables(): Promise<string[]> {
         if (!this.pool) {
             throw new Error('Adapter not connected');
         }

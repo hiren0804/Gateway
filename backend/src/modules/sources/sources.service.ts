@@ -25,7 +25,7 @@ export class SourcesService {
 
   async findAll(connectionId?: string) {
     const where = connectionId ? { connectionId } : {};
-    return this.prisma.source.findMany({ 
+    return this.prisma.source.findMany({
       where,
       include: { connection: true },
       orderBy: { createdAt: 'desc' }
@@ -33,7 +33,7 @@ export class SourcesService {
   }
 
   async findOne(id: string) {
-    const src = await this.prisma.source.findUnique({ 
+    const src = await this.prisma.source.findUnique({
       where: { id },
       include: { connection: true }
     });
@@ -111,7 +111,7 @@ export class SourcesService {
     } else {
       // HTTP logic WITH client headers support
       const url = `${conn.baseUrl}${src.path ?? ''}`;
-      const authResult = this.connectionsService.buildHeaders(conn, clientHeaders);
+      const authResult = this.connectionsService.buildHeaders(conn, { headers: clientHeaders });
       const headers = authResult.headers;
 
       let extraHeaders: Record<string, any> = {};
@@ -152,7 +152,7 @@ export class SourcesService {
    */
   async introspectRequest(id: string, sampleRequestStr?: string) {
     const src = await this.findOne(id);
-    
+
     if (!['POST', 'PUT', 'PATCH'].includes(src.method || '')) {
       throw new NotFoundException('Request introspection only supported for POST/PUT/PATCH methods');
     }
@@ -171,11 +171,11 @@ export class SourcesService {
     }
 
     const schema = inferRequestSchema(sampleRequest);
-    
+
     // Persist detected request schema
     const updated = await this.prisma.source.update({
       where: { id },
-      data: { 
+      data: {
         requestSchema: JSON.stringify(schema),
         sampleRequest: sampleRequestStr
       },
@@ -198,7 +198,7 @@ export class SourcesService {
    */
   async generateTemplate(id: string, method: HttpMethod = 'POST'): Promise<string> {
     const src = await this.findOne(id);
-    
+
     if (!src.requestSchema) {
       throw new NotFoundException('No requestSchema found - run introspectRequest() first');
     }
@@ -211,7 +211,7 @@ export class SourcesService {
     }
 
     const template = generateBodyTemplate(schema, method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE');
-    
+
     // Persist template
     await this.prisma.source.update({
       where: { id },

@@ -90,7 +90,7 @@ export default function ProxyPage() {
     if (lower.includes('id') || lower.includes('uuid')) return '123e4567-e89b-12d3-a456-426614174000';
     if (lower.includes('name')) return 'John Doe';
     if (lower.includes('email')) return 'john.doe@example.com';
-    if (lower.includes('date') || lower.includes('fromdate') || lower.includes('todate') || lower.includes('startdate') || lower.includes('enddate')) 
+    if (lower.includes('date') || lower.includes('fromdate') || lower.includes('todate') || lower.includes('startdate') || lower.includes('enddate'))
       return '2024-10-08T10:00:00Z';
     if (lower.includes('type') || lower.includes('status')) return lower.includes('active') ? 'ACTIVE' : 'APPROVED';
     if (lower.includes('reason') || lower.includes('desc')) return 'Sample description text';
@@ -150,43 +150,66 @@ export default function ProxyPage() {
   const execute = async () => {
     setLoading(true);
     setResult(null);
+
     try {
       let res: any;
 
       if (mode === "profile") {
-        if (!profileId) {
-          toast.error("Select a profile");
-          setLoading(false);
-          return;
-        }
+        if (!profileId) { toast.error("Select a profile"); return; }
+
         res = await proxyApi.execute(profileId, {
           queryParams: parseJSON(queryParams),
           body: parseJSON(body),
           headers: parseJSON(extraHeaders),
           skipMapping,
         });
+
       } else if (mode === "endpoint") {
-        if (!endpointId) {
-          toast.error("Select an endpoint");
-          setLoading(false);
-          return;
+        if (!endpointId) { toast.error("Select an endpoint"); return; }
+
+        // ✅ Extract pathParams by matching testPath against endpoint.internalPath
+        // internalPath: "/leave-status/:id"
+        // testPath:     "/leave-status/d0c85447-845e-44f3-9bfb-039c5673ab95"
+        const pathParams: Record<string, string> = {};
+        if (path && selectedEndpoint?.internalPath) {
+          const internalSegs = selectedEndpoint.internalPath.split('/').filter(Boolean);
+          const actualSegs = path.split('/').filter(Boolean);
+
+          internalSegs.forEach((seg, i) => {
+            if (seg.startsWith(':')) {
+              const paramName = seg.slice(1);          // "id"
+              pathParams[paramName] = actualSegs[i];   // "d0c85447-..."
+            }
+          });
         }
+
+        // ✅ pathOverride = only the dynamic value part, not the full path
+        // "/leave-status/d0c85447-..." → "d0c85447-..."
+        const paramValues = Object.values(pathParams);
+        const pathOverride = paramValues.length > 0
+          ? paramValues.join('/')
+          : path || undefined;
+
+        console.log('[Execute Endpoint]', {
+          endpointId,
+          pathParams,
+          pathOverride,
+          body: parseJSON(body),
+        });
+
         res = await proxyApi.executeEndpoint(endpointId, {
+          pathOverride,
+          pathParams,                          // ✅ send named params too
           queryParams: parseJSON(queryParams),
           body: parseJSON(body),
           headers: parseJSON(extraHeaders),
         });
+        console.log(res);
+
       } else if (mode === "raw") {
-        if (!connectionId) {
-          toast.error("Select a connection");
-          setLoading(false);
-          return;
-        }
-        if (!path.trim()) {
-          toast.error("Enter a path");
-          setLoading(false);
-          return;
-        }
+        if (!connectionId) { toast.error("Select a connection"); return; }
+        if (!path.trim()) { toast.error("Enter a path"); return; }
+
         res = await proxyApi.executeRaw(connectionId, {
           path,
           method,
@@ -195,22 +218,43 @@ export default function ProxyPage() {
           headers: parseJSON(extraHeaders),
         });
       }
-      setResult({ ...res, _ts: Date.now() });
-      if (!res.mapped || Object.keys(res.mapped).length === 0) {
-        setShowRaw(true);
-      } else {
-        setShowRaw(false);
-      }
-    } catch (err: any) {
       setResult({
-        _error: err.response?.data?.message ?? err.message,
+        success: true,
+        statusCode: res.statusCode ?? 200,
+        message: res.message ?? "Request successful",
+        data: res.mapped ?? res.data ?? res,
+        raw: res.raw ?? res,
         _ts: Date.now(),
       });
+
+      // Show raw if no mapped data
+      setShowRaw(!res?.data || Object.keys(res?.data ?? {}).length === 0);
+
+    } catch (err: any) {
+      setResult({
+        success: false,
+        statusCode:
+          err.statusCode ??
+          err.response?.data?.statusCode ??
+          err.response?.status ??
+          500,
+
+        message:
+          err.response?.data?.message ??
+          err.message ??
+          "Something went wrong",
+
+        errors: err.errors ?? err.response?.data?.errors ?? [],
+
+        raw: err.response?.data ?? err,
+
+        _ts: Date.now(),
+      });
+
     } finally {
       setLoading(false);
     }
   };
-
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     toast.success("Copied");
@@ -344,19 +388,19 @@ export default function ProxyPage() {
                       ))}
                     </select>
                   </div>
-                  
-                  {/* Path for gateway endpoints with params */}
+
+                  {/* Path input for endpoints with params - always show */}
                   {selectedEndpoint && selectedEndpoint.pathParams && (
                     <div>
-                      <label className="label">Test Path <span className="text-slate-400">(replace :params)</span></label>
+                      <label className="label">Test Path <span className="text-slate-400">(replace :params with values)</span></label>
                       <input
                         className="input font-mono text-xs"
-                        placeholder={`/${selectedEndpoint.internalPath.replace(/:[^\/]+/g, 'TEST')}`}
+                        placeholder={`/${selectedEndpoint.internalPath.replace(/:[^\/]+/g, '123')}`}
                         value={path}
                         onChange={(e) => setPath(e.target.value)}
                       />
                       <p className="text-xs text-slate-400 mt-1 font-mono">
-                        Use: /{selectedEndpoint.internalPath.replace(/:[^\/]+/g, '123')}
+                        Example: /{selectedEndpoint.internalPath.replace(/:[^\/]+/g, '123')}
                       </p>
                     </div>
                   )}
@@ -377,46 +421,14 @@ export default function ProxyPage() {
                       <div className="flex justify-between">
                         <span className="text-slate-500">Path Params:</span>
                         <span className="font-mono text-purple-600">
-                          {Array.isArray(selectedEndpoint.pathParams) 
-                            ? selectedEndpoint.pathParams.join(', ') 
+                          {Array.isArray(selectedEndpoint.pathParams)
+                            ? selectedEndpoint.pathParams.join(', ')
                             : selectedEndpoint.pathParams || 'none'}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">Method:</span>
                         <span className="font-medium">{selectedEndpoint.method ?? "GET"}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">External:</span>
-                        <span className="font-mono">
-                          {selectedEndpoint.externalPath}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                  {selectedEndpoint && (
-                    <div className="bg-slate-50 rounded-lg p-2.5 text-xs space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Connection:</span>
-                        <span className="font-medium">
-                          {selectedEndpoint.connection?.name}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Internal:</span>
-                        <span className="font-mono">
-                          {selectedEndpoint.internalPath}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Method:</span>
-                        <span className="font-medium">{selectedEndpoint.method ?? "GET"}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Internal:</span>
-                        <span className="font-mono">
-                          {selectedEndpoint.internalPath}
-                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-slate-500">External:</span>
@@ -481,7 +493,7 @@ export default function ProxyPage() {
                 />
               </div>
 
-{['POST', 'PUT', 'PATCH'].includes(getCurrentMethod()) && (
+              {['POST', 'PUT', 'PATCH'].includes(getCurrentMethod()) && (
                 <div>
                   <label className="label flex justify-between items-center">
                     <span>Request body (JSON)</span>
@@ -513,8 +525,8 @@ export default function ProxyPage() {
                                 return;
                               }
                               try {
-                                await gatewayApi.update(endpointId, { 
-                                  requestSchema: selectedEndpoint.requestSchema 
+                                await gatewayApi.update(endpointId, {
+                                  requestSchema: selectedEndpoint.requestSchema
                                 });
                                 toast.success('✅ Request schema saved to endpoint');
                               } catch {
@@ -589,23 +601,21 @@ export default function ProxyPage() {
                       : "text-red-600",
                   )}
                 >
-                  {result.externalStatus < 400 ? (
-                    <CheckCircle size={16} />
+                  {result?.success ? (
+                    <CheckCircle className="text-green-500" />
                   ) : (
-                    <XCircle size={16} />
+                    <XCircle className="text-red-500" />
                   )}
                   {result.externalStatus}
                 </div>
               </div>
             )}
 
-            {result._error && (
-              <div className="card p-3 flex items-center gap-2 border-red-200 bg-red-50">
-                <XCircle size={16} className="text-red-500 flex-shrink-0" />
-                <p className="text-sm text-red-700">{result._error}</p>
+            {/* {!result?.success && (
+              <div className="bg-red-50 border border-red-200 p-3 rounded-lg text-sm text-red-700">
+                {result.message}
               </div>
-            )}
-
+            )} */}
             {/* Response */}
             {!result._error && (result.mapped || result.raw || result.data) && (
               <div className="flex-1 flex flex-col overflow-hidden">
@@ -626,12 +636,8 @@ export default function ProxyPage() {
                   </button>
                 </div>
                 <div className="flex-1 overflow-auto p-3 lg:p-4">
-                  <pre className="text-xs lg:text-sm font-mono text-slate-700 leading-relaxed whitespace-pre-wrap break-all">
-                    {JSON.stringify(
-                      showRaw ? (result.raw ?? result.data) : result.mapped,
-                      null,
-                      2,
-                    )}
+                  <pre className="text-xs bg-slate-900 text-green-400 p-3 rounded-lg overflow-auto">
+                    {JSON.stringify(result.raw, null, 2)}
                   </pre>
                 </div>
               </div>

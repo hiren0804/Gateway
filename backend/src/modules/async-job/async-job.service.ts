@@ -1,8 +1,8 @@
 import { Injectable, NotFoundException, Logger, forwardRef, Inject } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AsyncJob, JobStatus } from '@prisma/client';
+import { ProxyService } from '../proxy/proxy.service';
 
-import { ProxyTesterService } from '../proxy/proxy-tester.service';
 
 @Injectable()
 export class AsyncJobService {
@@ -10,8 +10,8 @@ export class AsyncJobService {
 
   constructor(
     private readonly prisma: PrismaService,
-    @Inject(forwardRef(() => ProxyTesterService))
-    private readonly proxyService: ProxyTesterService,
+    @Inject(forwardRef(() => ProxyService))
+    private readonly proxyService: ProxyService,
   ) { }
 
   async createJob(targetType: 'endpoint' | 'profile', targetId: string, payload: any): Promise<AsyncJob> {

@@ -4,14 +4,11 @@ import { DatabaseModule } from '../database/database.module';
 import { ConnectionsService } from './connections.service';
 import { ConnectionsController } from './connections.controller';
 import { ConnectionRegistryService } from '../database/connection-registry.service';
-import { ProxyAuthMiddleware } from './proxy/proxy-auth.middleware';
+import { ProxyAuthMiddleware } from '../proxy/proxy-auth.middleware';
 
 @Module({
   imports: [DatabaseModule],
-providers: [ConnectionsService, ConnectionRegistryService, ProxyAuthMiddleware],
-    ConnectionRegistryService,
-    ProxyAuthMiddleware
-  ],
+  providers: [ConnectionsService, ConnectionRegistryService, ProxyAuthMiddleware],
   controllers: [ConnectionsController],
   exports: [ConnectionsService],
 })

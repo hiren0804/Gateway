@@ -8,7 +8,6 @@ import toast from 'react-hot-toast';
 import clsx from 'clsx';
 import { gatewayApi, connectionsApi, Endpoint, Connection, api } from '../api';
 
-// ── Async Job types & API ─────────────────────────────────────────────────────
 export type JobStatus = 'pending' | 'running' | 'success' | 'failed';
 
 export interface AsyncJob {
@@ -25,14 +24,13 @@ export interface AsyncJob {
 
 const asyncApi = {
   submitEndpoint: (endpointId: string, payload: any) =>
-    api.post(`/proxy/async/endpoint/${endpointId}`, payload).then(r => r.data),
+    api.post(`/proxy/async/endpoint/${endpointId}`, payload).then(r => r.data.data),
   getJob: (jobId: string) =>
-    api.get<AsyncJob>(`/proxy/async/job/${jobId}`).then(r => r.data),
+    api.get<AsyncJob>(`/proxy/async/job/${jobId}`).then(r => r.data!.data!),
   listJobs: (targetId?: string) =>
     api.get<AsyncJob[]>('/proxy/async/jobs', { params: targetId ? { targetId } : {} }).then(r => r.data!.data!),
 };
 
-// ── Status badge ─────────────────────────────────────────────────────────────
 function StatusBadge({ status }: { status: JobStatus }) {
   const map: Record<JobStatus, { label: string; class: string; icon: any }> = {
     pending: { label: 'Pending', class: 'bg-amber-50 text-amber-700 border-amber-200', icon: Clock },
@@ -40,8 +38,14 @@ function StatusBadge({ status }: { status: JobStatus }) {
     success: { label: 'Success', class: 'bg-emerald-50 text-emerald-700 border-emerald-200', icon: CheckCircle },
     failed: { label: 'Failed', class: 'bg-red-50 text-red-700 border-red-200', icon: XCircle },
   };
-  const cfg = map[status];
+  const cfg = map[status] ?? {
+    label: status ?? 'Unknown',
+    class: 'bg-gray-50 text-gray-600 border-gray-200',
+    icon: Clock,
+  };
+
   const Icon = cfg.icon;
+
   return (
     <span className={clsx('inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border', cfg.class)}>
       <Icon size={11} className={status === 'running' ? 'animate-spin' : ''} />
@@ -50,7 +54,6 @@ function StatusBadge({ status }: { status: JobStatus }) {
   );
 }
 
-// ── Main component ────────────────────────────────────────────────────────────
 export default function AsyncJobsPage() {
   const [selectedEndpoint, setSelectedEndpoint] = useState('');
   const [body, setBody] = useState('{}');
@@ -356,5 +359,3 @@ export default function AsyncJobsPage() {
     </div>
   );
 }
-
-

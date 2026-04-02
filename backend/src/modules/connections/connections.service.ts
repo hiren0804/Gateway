@@ -4,7 +4,7 @@ import { Connection, ConnectionType, AuthType } from '@prisma/client';
 import axios from 'axios';
 import { CreateConnectionDto, UpdateConnectionDto } from './connection.dto';
 import { ConnectionRegistryService } from '../database/connection-registry.service';
-import { ProxyAuthMiddleware, AuthDecision } from './proxy/proxy-auth.middleware';
+import { ProxyAuthMiddleware, AuthDecision, ProxyRequestContext, ResolvedProxyRequest } from '../proxy/proxy-auth.middleware';
 
 @Injectable()
 export class ConnectionsService {
@@ -12,7 +12,7 @@ export class ConnectionsService {
     private readonly prisma: PrismaService,
     private readonly dbRegistry: ConnectionRegistryService,
     private readonly proxyAuthMiddleware: ProxyAuthMiddleware,
-  ) {}
+  ) { }
 
   async findAll() {
     return this.prisma.connection.findMany({
@@ -21,7 +21,7 @@ export class ConnectionsService {
   }
 
   async findOne(id: string) {
-    const conn = await this.prisma.connection.findUnique({ 
+    const conn = await this.prisma.connection.findUnique({
       where: { id },
       include: { sources: true }
     });
@@ -31,7 +31,7 @@ export class ConnectionsService {
 
   async create(dto: CreateConnectionDto) {
     console.log(dto);
-    
+
     const conn = await this.prisma.connection.create({
       data: dto
     });
@@ -106,7 +106,10 @@ export class ConnectionsService {
     }
   }
 
-  buildHeaders(conn: Connection, clientHeaders: Record<string, string> = {}): { headers: Record<string, string | string[]>; decisions: AuthDecision[] } {
-    return this.proxyAuthMiddleware.enhancedAuthHeaders(conn, clientHeaders);
+  buildHeaders(
+    conn: Connection,
+    clientContext: ProxyRequestContext = { headers: {} },
+  ): ResolvedProxyRequest {
+    return this.proxyAuthMiddleware.resolveRequest(conn, clientContext);
   }
 }

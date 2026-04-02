@@ -12,98 +12,123 @@ export enum AuthPriority {
 export interface AuthDecision {
   type: 'used_manual' | 'used_client' | 'ignored_manual' | 'ignored_client' | 'added_default' | 'validated';
   details: string;
-  header?: string;
+}
+
+export interface ProxyRequestContext {
+  headers: Record<string, string>;
+  body?: any;
+  queryParams?: Record<string, any>;
+  pathParams?: Record<string, any>;
+}
+
+export interface ResolvedProxyRequest {
+  headers: Record<string, string>;
+  body?: any;
+  queryParams?: Record<string, any>;
+  pathParams?: Record<string, any>;
+  decisions: AuthDecision[];
+  callerType: 'dashboard' | 'external_client';
 }
 
 @Injectable()
 export class ProxyAuthMiddleware {
   private readonly logger = new Logger(ProxyAuthMiddleware.name);
 
-  enhancedAuthHeaders(
+  resolveRequest(
     conn: Connection,
-    clientHeaders: Record<string, string> = {},
-  ): { headers: Record<string, string | string[]>; decisions: AuthDecision[] } {
+    clientContext: ProxyRequestContext,
+  ): ResolvedProxyRequest {
     const decisions: AuthDecision[] = [];
+
+    const callerType = this.detectCallerType(clientContext.headers, conn);
+
     let headers: Record<string, string> = { 'Content-Type': 'application/json' };
 
     if (conn.defaultHeaders) {
       try {
-        const defaults = JSON.parse(conn.defaultHeaders);
-        Object.assign(headers, defaults);
-        decisions.push({ type: 'added_default', details: 'defaultHeaders parsed' });
-      } catch (e) {
-        this.logger.warn(`Invalid defaultHeaders JSON for conn ${conn.id}: ${e.message}`);
+        Object.assign(headers, JSON.parse(conn.defaultHeaders));
+        decisions.push({ type: 'added_default', details: 'defaultHeaders applied' });
+      } catch {
+        this.logger.warn(`Invalid defaultHeaders JSON for conn ${conn.id}`);
       }
     }
 
-    const priority = (conn as any).authPriority || AuthPriority.MANUAL_FIRST;
-    const manualAuthHeaders = this.buildManualAuthHeaders(conn);
-
-    const expectedApiKeyHeader: string | undefined = (manualAuthHeaders as any).__expectedApiKeyHeader;
-    delete (manualAuthHeaders as any).__expectedApiKeyHeader;
-
-    const clientAuthHeaders = this.extractClientAuthHeaders(clientHeaders, expectedApiKeyHeader);
-
-    const authTypeSetButNoValue =
-      conn.authType &&
-      conn.authType !== 'none' &&
-      Object.keys(manualAuthHeaders).length === 0;
-
-    if (authTypeSetButNoValue) {
-      this.logger.debug(`[Auth] authType="${conn.authType}" configured but no value set — falling back to client headers`);
+    if (callerType === 'external_client') {
+      const clientAuthHeaders = this.extractClientAuthHeaders(
+        clientContext.headers,
+        this.getExpectedApiKeyHeader(conn),
+      );
+      Object.assign(headers, clientAuthHeaders);
       decisions.push({
         type: 'used_client',
-        details: `authType "${conn.authType}" has no manual value, using client-provided auth`,
+        details: `External client — forwarding client auth: ${Object.keys(clientAuthHeaders).join(', ') || 'none'}`,
       });
-      Object.assign(headers, clientAuthHeaders);
-      return { headers, decisions };
-    }
+    } else {
+      const manualHeaders = this.buildManualAuthHeaders(conn);
 
-    if (Object.keys(manualAuthHeaders).length > 0) {
-      decisions.push({ type: 'used_manual', details: Object.keys(manualAuthHeaders).join(', ') });
-    }
-    if (Object.keys(clientAuthHeaders).length > 0) {
-      decisions.push({ type: 'used_client', details: Object.keys(clientAuthHeaders).join(', ') });
-    }
-
-    switch (priority) {
-      case AuthPriority.MANUAL:
-        Object.assign(headers, manualAuthHeaders);
-        if (Object.keys(clientAuthHeaders).length > 0) {
-          decisions.push({ type: 'ignored_client', details: 'manual priority ignores client auth' });
-        }
-        break;
-
-      case AuthPriority.CLIENT:
+      if (Object.keys(manualHeaders).length > 0) {
+        Object.assign(headers, manualHeaders);
+        decisions.push({
+          type: 'used_manual',
+          details: `Dashboard user — using stored auth: ${Object.keys(manualHeaders).join(', ')}`,
+        });
+      } else if (conn.authType && conn.authType !== 'none') {
+        // Auth type set but no value stored → still try client headers as fallback
+        const clientAuthHeaders = this.extractClientAuthHeaders(clientContext.headers);
         Object.assign(headers, clientAuthHeaders);
-        if (Object.keys(manualAuthHeaders).length > 0) {
-          decisions.push({ type: 'ignored_manual', details: 'client priority ignores manual auth' });
-        }
-        break;
-
-      case AuthPriority.MANUAL_FIRST:
-        Object.assign(headers, manualAuthHeaders);
-        Object.assign(headers, clientAuthHeaders); // client overrides manual
-        decisions.push({ type: 'validated', details: 'manual_first: client auth overrides manual' });
-        break;
-
-      case AuthPriority.CLIENT_FIRST:
-        Object.assign(headers, clientAuthHeaders);
-        const nonConflictManual = Object.fromEntries(
-          Object.entries(manualAuthHeaders).filter(([k]) => !(k in clientAuthHeaders))
-        );
-        Object.assign(headers, nonConflictManual);
-        decisions.push({ type: 'validated', details: 'client_first: manual non-conflicting added' });
-        break;
-
-      default:
-        Object.assign(headers, manualAuthHeaders, clientAuthHeaders);
+        decisions.push({
+          type: 'used_client',
+          details: `Dashboard user — no stored value for authType "${conn.authType}", falling back to client auth`,
+        });
+      }
     }
 
-    this.logger.debug(`Auth decisions for conn ${conn.name}: ${JSON.stringify(decisions.map(d => d.details))}`);
-    return { headers, decisions };
+    return {
+      headers,
+      body: clientContext.body,
+      queryParams: clientContext.queryParams,
+      pathParams: clientContext.pathParams,
+      decisions,
+      callerType,
+    };
   }
 
+  enhancedAuthHeaders(
+    conn: Connection,
+    clientHeaders: Record<string, string> = {},
+  ): { headers: Record<string, string>; decisions: AuthDecision[] } {
+    const resolved = this.resolveRequest(conn, { headers: clientHeaders });
+    return { headers: resolved.headers, decisions: resolved.decisions };
+  }
+
+  private detectCallerType(
+    clientHeaders: Record<string, string>,
+    conn: Connection,
+  ): 'dashboard' | 'external_client' {
+    const keys = Object.keys(clientHeaders).map(k => k.toLowerCase());
+
+    if (keys.includes('authorization')) return 'external_client';
+
+    // Has API key header → external client
+    const expectedApiKeyHeader = this.getExpectedApiKeyHeader(conn);
+    if (expectedApiKeyHeader && keys.includes(expectedApiKeyHeader.toLowerCase())) {
+      return 'external_client';
+    }
+
+    // Generic API key header patterns
+    const hasApiKeyHeader = keys.some(k =>
+      k.match(/^x?-?api[-_]?key$/) || k.includes('api_key')
+    );
+    if (hasApiKeyHeader) return 'external_client';
+
+    // Has X-Client-Type header explicitly set
+    const clientType = clientHeaders['x-client-type']?.toLowerCase();
+    if (clientType === 'external') return 'external_client';
+    if (clientType === 'dashboard') return 'dashboard';
+
+    return 'dashboard'; // default → dashboard
+  }
+  
   private buildManualAuthHeaders(conn: Connection): Record<string, string> {
     if (!conn.authConfig || conn.authType === 'none') return {};
 
@@ -113,36 +138,19 @@ export class ProxyAuthMiddleware {
 
       switch (conn.authType) {
         case AuthType.bearer:
-          // ✅ Only set if token actually exists
-          if (auth.token) {
-            manual['Authorization'] = `Bearer ${auth.token}`;
-          }
-          // If no token, signal that client should provide it
-          // by NOT setting the header — client passthrough will handle it
+          if (auth.token) manual['Authorization'] = `Bearer ${auth.token}`;
           break;
-
         case AuthType.api_key:
-          // ✅ Only set if key actually exists
-          if (auth.key) {
-            manual[auth.headerName ?? 'X-API-Key'] = auth.key;
-          }
-          // Store the expected header name so client passthrough knows which header to look for
-          else if (auth.headerName) {
-            (manual as any).__expectedApiKeyHeader = auth.headerName;
-          }
+          if (auth.key) manual[auth.headerName ?? 'X-API-Key'] = auth.key;
           break;
-
         case AuthType.basic:
           if (auth.username && auth.password) {
             const encoded = Buffer.from(`${auth.username}:${auth.password}`).toString('base64');
             manual['Authorization'] = `Basic ${encoded}`;
           }
           break;
-
         case AuthType.oauth2:
-          if (auth.access_token) {
-            manual['Authorization'] = `Bearer ${auth.access_token}`;
-          }
+          if (auth.access_token) manual['Authorization'] = `Bearer ${auth.access_token}`;
           break;
       }
 
@@ -152,23 +160,19 @@ export class ProxyAuthMiddleware {
       return {};
     }
   }
+
   private extractClientAuthHeaders(
     headers: Record<string, string>,
-    expectedApiKeyHeader?: string  // ✅ new param
+    expectedApiKeyHeader?: string,
   ): Record<string, string> {
     const authHeaders: Record<string, string> = {};
     const keys = Object.keys(headers);
 
-    // Authorization header
     const authHeader = keys.find(k => k.toLowerCase() === 'authorization');
-    if (authHeader) {
-      const val = headers[authHeader];
-      if (this.validateAuthHeader(authHeader, val)) {
-        authHeaders[authHeader] = val;
-      }
+    if (authHeader && this.validateAuthHeader(authHeader, headers[authHeader])) {
+      authHeaders[authHeader] = headers[authHeader];
     }
 
-    // ✅ Check the specific expected header name first (e.g. "X-Custom-Api-Key")
     if (expectedApiKeyHeader) {
       const match = keys.find(k => k.toLowerCase() === expectedApiKeyHeader.toLowerCase());
       if (match && headers[match]?.length > 0) {
@@ -176,11 +180,11 @@ export class ProxyAuthMiddleware {
       }
     }
 
-    // Fallback: generic API key header detection
     const apiKeyHeader = keys.find(k =>
       k.toLowerCase().match(/^x?-?api[-_]?key$/) ||
       k.toLowerCase().includes('api_key')
     );
+    
     if (apiKeyHeader && headers[apiKeyHeader]?.length > 0) {
       authHeaders[apiKeyHeader] = headers[apiKeyHeader];
     }
@@ -188,17 +192,20 @@ export class ProxyAuthMiddleware {
     return authHeaders;
   }
 
+  private getExpectedApiKeyHeader(conn: Connection): string | undefined {
+    if (conn.authType !== AuthType.api_key || !conn.authConfig) return undefined;
+    try {
+      const auth = JSON.parse(conn.authConfig);
+      return auth.headerName ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private validateAuthHeader(key: string, value: string): boolean {
     if (!value || value.length < 5) return false;
-
-    // Bearer: "Bearer [token]"
     if (key.toLowerCase() === 'authorization' && value.startsWith('Bearer ')) return true;
-
-    // Basic: "Basic [base64]"
     if (value.startsWith('Basic ') && /^[A-Za-z0-9+/]*={0,2}$/.test(value.slice(6))) return true;
-
-    // API Key: non-empty
     return true;
   }
 }
-

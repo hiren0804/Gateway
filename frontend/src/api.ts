@@ -1,31 +1,73 @@
-import axios  from 'axios';
+import axios from 'axios';
 export const api = axios.create({ baseURL: 'http://localhost:3001/api' });
 
-// Add a centralized response interceptor for better error handling and scalability
 api.interceptors.response.use(
   (response) => {
+    // ✅ Backend returned 2xx but success: false in body
+    // e.g. { success: false, data: { statusCode: 400, message: '...' } }
     if (response.data?.success === false) {
-      const error = new Error(response.data.message || 'Request failed');
-      (error as any)['response'] = response;
+      const payload = response.data?.data;
+
+      // ✅ Extract message from nested data or top-level
+      let message =
+        payload?.message ||
+        response.data?.message ||
+        'Request failed';
+
+      // ✅ Handle array messages (class-validator)
+      if (Array.isArray(message)) message = message.join(', ');
+
+      const error: any = new Error(message);
+      error.statusCode = payload?.statusCode ?? response.status;
+      error.errors = payload?.errors ?? [];   // validation errors array
+      error.response = response;
       return Promise.reject(error);
     }
+
     return response;
   },
   (error) => {
-    let message = error.response?.data?.data?.message || error.response?.data?.message || error.message;
+    // ✅ HTTP error (4xx, 5xx) or network failure
+    const responseData = error.response?.data;
+
+    // Check nested data first, then top-level
+    // Handles: { success, data: { message } } and { success, message }
+    let message =
+      responseData?.data?.message ||
+      responseData?.message ||
+      error.message ||
+      'Something went wrong';
+
+    // ✅ Handle array messages
     if (Array.isArray(message)) message = message.join(', ');
-    console.error('API Error:', message);
-    if (error.response?.data) {
-      error.response.data.message = message;
+
+    // ✅ Specific network/timeout messages
+    if (!error.response) {
+      if (error.code === 'ECONNABORTED') {
+        message = 'Request timed out. Please try again.';
+      } else {
+        message = 'Network error. Please check your connection.';
+      }
     }
+
+    // ✅ Normalize error object so all catch blocks get same shape
+    error.message = message;
+    error.statusCode = responseData?.data?.statusCode ?? responseData?.statusCode ?? error.response?.status ?? 0;
+    error.errors = responseData?.data?.errors ?? responseData?.errors ?? [];
+
+    if (responseData) {
+      responseData.message = message;
+    }
+
+    console.error(`API Error [${error.statusCode}]:`, message);
     return Promise.reject(error);
   }
 );
 
-export type ConnectionType = 'REST_API' | 'GRAPHQL' | 'DATABASE' | 'GRPC' | 'WEBSOCKET';
-export type AuthType = 'NONE' | 'API_KEY' | 'BEARER' | 'BASIC' | 'OAUTH2';
+export type ConnectionType = 'rest_api' | 'graphql' | 'database' | 'grpc' | 'websocket';
+export type AuthType = 'none' | 'api_key' | 'bearer' | 'basic' | 'oauth2';
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-export type TransformType = 'DIRECT' | 'RENAME' | 'STATIC' | 'TEMPLATE' | 'JS_EXPRESSION' | 'DATE_FORMAT' | 'NUMBER_FORMAT';
+export type TransformType = 'direct' | 'rename' | 'static' | 'template' | 'js_expression' | 'date_format' | 'number_format';
 
 export interface Connection {
   id: string; name: string; description?: string;
@@ -150,7 +192,7 @@ export const sourcesApi = {
   },
   delete: (id: string) => api.delete<ApiResponse<void>>(`/sources/${id}`).then(r => r.data!.data!),
   introspect: (id: string) => api.post<ApiResponse<any>>(`/sources/${id}/introspect`).then(r => r.data!.data!),
-  getTables: (connectionId: string) => api.get<ApiResponse<string[]>>('/sources/tables/${connectionId}').then(r => r.data!.data!),
+  getTables: (connectionId: string) => api.get<ApiResponse<string[]>>(`/sources/tables/${connectionId}`).then(r => r.data!.data!),
 };
 
 // Mapping profiles
@@ -187,9 +229,9 @@ export const proxyApi = {
     api.post(`/proxy/endpoint/${endpointId}`, opts).then(r => r.data!),
   test: (type: string, id: string, opts: any = {}) =>
     api.post(`/proxy/test/${type}/${id}`, opts).then(r => r.data!.data!),
-  
+
   // ✅ NEW: Schema generation from proxy test
-  generateSchema: (params: {type: string, id: string, method?: string, path?: string}) =>
+  generateSchema: (params: { type: string, id: string, method?: string, path?: string }) =>
     api.post('/proxy/generate-schema', params).then(r => r.data!.data!),
   logs: (profileId?: string) =>
     api.get<ApiResponse<ProxyLog[]>>('/proxy/logs', { params: profileId ? { profileId } : {} }).then(r => r.data!.data!),

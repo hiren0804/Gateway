@@ -1,6 +1,5 @@
-import { Controller, Post, Get, Body, Param, Query } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Query, Headers } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
-import { ProxyTesterService } from './proxy-tester.service';
 import { successResponse } from '../../common/response.util';
 import type { ApiResponse } from '../../common/response.dto';
 import { ProxyService } from './proxy.service';
@@ -10,7 +9,6 @@ import { ProxyService } from './proxy.service';
 export class ProxyController {
   constructor(
     private readonly service: ProxyService,
-    private readonly testerService: ProxyTesterService,  // ✅ NEW: for schema generation
   ) { }
 
   @Post('profile/:profileId')
@@ -18,27 +16,17 @@ export class ProxyController {
   async executeByProfile(
     @Param('profileId') profileId: string,
     @Body() body: any,
+    @Headers() headers: Record<string, string>,
   ): Promise<ApiResponse> {
-    const result = await this.service.executeByProfile(profileId, body);
-    return successResponse(result);
-  }
-
-  // ✅ NEW: Generate schema from proxy test execution
-  @Post('generate-schema')
-  @ApiOperation({ summary: 'Generate request/response schema from proxy test' })
-  async generateSchema(
-    @Body() body: { 
-      type: 'profile' | 'endpoint' | 'connection'; 
-      id: string; 
-      method?: string; 
-      path?: string;
-    }
-  ): Promise<ApiResponse> {
-    const result = await this.testerService.generateSchema(body.type, body.id, {
-      method: body.method,
-      path: body.path,
+    const result = await this.service.executeByProfile(profileId, {
+      body: body?.body,
+      queryParams: body?.queryParams,
+      headers,
+      pathOverride: body?.pathOverride,
+      skipMapping: body?.skipMapping,
+      rawResponse: body?.rawResponse,
     });
-    return successResponse(result);
+    return (result);
   }
 
   @Post('connection/:connectionId')
@@ -46,29 +34,68 @@ export class ProxyController {
   async executeByConnection(
     @Param('connectionId') connectionId: string,
     @Body() body: any,
+    @Headers() headers: Record<string, string>,
   ): Promise<ApiResponse> {
-    const result = await this.service.executeByConnection(connectionId, { ...(body as any), path: body.path });
+    const result = await this.service.executeByConnection(connectionId, {
+      path: body?.path,
+      method: body?.method,
+      queryParams: body?.queryParams,
+      body: body?.body,
+      headers,
+    });
     return (result);
   }
 
   @Post('endpoint/:endpointId')
-  @ApiOperation({ summary: 'Execute a gateway endpoint via proxy (with logging). Supports ID or name.' })
+  @ApiOperation({ summary: 'Execute a gateway endpoint via proxy (with logging)' })
   async executeByEndpoint(
     @Param('endpointId') endpointId: string,
     @Body() body: any,
+    @Headers() headers: Record<string, string>,
   ): Promise<ApiResponse> {
-    const result = await this.service.executeByEndpoint(endpointId, body);
-    return (result);
+    const result = await this.service.executeByEndpoint(endpointId, {
+      body: body?.body,
+      queryParams: body?.queryParams,
+      headers,
+      pathOverride: body?.pathOverride,
+      pathParams: body?.pathParams,
+    });
+    return result
   }
 
   @Post('test/:type/:id')
-  @ApiOperation({ summary: 'Test proxy execution (profile/endpoint/connection) - uniform response structure' })
+  @ApiOperation({ summary: 'Test proxy execution (profile/endpoint/connection)' })
   async testProxy(
     @Param('type') type: 'profile' | 'endpoint' | 'connection',
     @Param('id') id: string,
     @Body() body: any,
+    @Headers() headers: Record<string, string>,
   ): Promise<ApiResponse> {
-    const result = await this.service.test(type, id, body);
+    const result = await this.service.test(type, id, {
+      body: body?.body,
+      queryParams: body?.queryParams,
+      headers,
+      path: body?.path,
+      method: body?.method,
+      skipMapping: body?.skipMapping,
+    });
+    return (result);
+  }
+
+  @Post('generate-schema')
+  @ApiOperation({ summary: 'Generate request/response schema from proxy test' })
+  async generateSchema(
+    @Body() body: {
+      type: 'profile' | 'endpoint' | 'connection';
+      id: string;
+      method?: string;
+      path?: string;
+    },
+  ): Promise<ApiResponse> {
+    const result = await this.service.generateSchema(body.type, body.id, {
+      method: body.method,
+      path: body.path,
+    });
     return successResponse(result);
   }
 

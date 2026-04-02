@@ -1,13 +1,10 @@
 import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { ProxyLog, ConnectionType } from '@prisma/client';
-import axios, { AxiosRequestConfig } from 'axios';
 import { MappingsService } from '../mappings/mappings.service';
-import { MappingEngine } from '../mappings/mapping.engine';
 import { ConnectionsService } from '../connections/connections.service';
-import { SourcesService } from '../sources/sources.service';
-import { DatabaseExecutorService } from '../database/database-executor.service';
-import { ConnectionRegistryService } from '../database/connection-registry.service';
+import { MappingEngine } from '../mappings/mapping.engine';
+import { ProxyExecutionEngine, MappingConfig, ProxyConfig } from './proxy-execution.engine';
+import { inferRequestSchema, generateBodyTemplate, SchemaField, buildSchemaDefinition } from '../../common/schema.utils';
 
 export interface ProxyRequestOptions {
   pathOverride?: string;
@@ -17,542 +14,254 @@ export interface ProxyRequestOptions {
   headers?: Record<string, string>;
   skipMapping?: boolean;
   rawResponse?: boolean;
+  method?: string;
+  pathParams?: Record<string, any>;
+  pathParamValues?: string[];
 }
 
 @Injectable()
 export class ProxyService {
   private readonly logger = new Logger(ProxyService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly mappingsService: MappingsService,
     private readonly connectionsService: ConnectionsService,
-    private readonly sourcesService: SourcesService,
-    private readonly dbExecutor: DatabaseExecutorService,
-    private readonly dbRegistry: ConnectionRegistryService,
+    private readonly executionEngine: ProxyExecutionEngine,
   ) { }
 
-  // async executeByProfile(profileId: string, options: ProxyRequestOptions = {}) {
-  //   const profile = await this.mappingsService.findProfileByIdentifier(profileId); // Supports id/name/internalPath
-
-  //   if (!profile.externalSource) {
-  //     throw new BadRequestException('Profile has no external source configured');
-  //   }
-
-  //   const source = profile.externalSource;
-  //   const conn = source.connection;
-  //   const headers = this.connectionsService.buildHeaders(conn);
-
-  //   const context = {
-  //     body: options.body ?? {},
-  //     query: options.queryParams ?? {},
-  //     headers: options.headers ?? {},
-  //   };
-
-  //   let extraHeaders: Record<string, string> = {};
-  //   try { extraHeaders = source.headers ? this.interpolateObject(JSON.parse(source.headers), context) : {}; } catch { }
-
-  //   let defaultParams: Record<string, any> = {};
-  //   try { defaultParams = source.queryParams ? this.interpolateObject(JSON.parse(source.queryParams), context) : {}; } catch { }
-
-  //   const startTime = Date.now();
-  //   let externalData: any;
-  //   let externalStatus = 0;
-  //   let logUrl: string;
-  //   let logMethod: string;
-  //   let mappingError: string | null = null;
-
-  //   if (conn.type === ConnectionType.DATABASE) {
-  //     logMethod = 'QUERY';
-  //     logUrl = `db://${conn.name}/${source.name}`;
-  //     if (!source.dbQuery) {
-  //       throw new BadRequestException('dbQuery is required for database sources');
-  //     }
-
-  //     const dbType = this.dbRegistry.getDbType(conn.name);
-  //     const requestParams = { ...(options.queryParams ?? {}), ...(options.body ?? {}) };
-  //     const params = { ...defaultParams, ...requestParams };
-  //     const rawQueryMode = dbType === 'mongodb';
-
-  //     try {
-  //       externalData = await this.dbExecutor.execute(conn.name, source.dbQuery, params, dbType, rawQueryMode);
-  //       externalStatus = 200;
-  //     } catch (err: any) {
-  //       this.saveLog({
-  //         profileId,
-  //         url: logUrl,
-  //         method: logMethod,
-  //         externalStatus,
-  //         latencyMs: Date.now() - startTime,
-  //         success: false,
-  //         error: err.message,
-  //       }).catch(e => this.logger.error('Failed to save DB log', e));
-  //       throw new BadRequestException(err.message || 'Database source error');
-  //     }
-  //   } else {
-  //     logMethod = source.method;
-  //     const originalUrl = `${conn.baseUrl}${options.pathOverride ?? source.path ?? ''}`;
-  //     const url = this.interpolate(originalUrl, context);
-  //     logUrl = url;
-
-  //     const requestConfig: AxiosRequestConfig = {
-  //       method: source.method,
-  //       url,
-  //       headers: { ...headers, ...extraHeaders, ...(options.headers ?? {}) },
-  //       params: { ...defaultParams, ...(options.queryParams ?? {}) },
-  //       timeout: 15000,
-  //     };
-
-  //     if (source.bodyTemplate) {
-  //       try {
-  //         const parsedTemplate = JSON.parse(source.bodyTemplate);
-  //         requestConfig.data = this.interpolateObject(parsedTemplate, context);
-  //       } catch {
-  //         requestConfig.data = this.interpolate(source.bodyTemplate, context);
-  //       }
-  //     } else if (options.body) {
-  //       const mappedBody = MappingEngine.applyReverseMappingProfile(options.body, profile);
-  //       requestConfig.data = mappedBody ?? options.body;
-  //     }
-
-  //     try {
-  //       const response = await axios.request(requestConfig);
-  //       externalData = response.data;
-  //       externalStatus = response.status;
-  //     } catch (err: any) {
-  //       externalStatus = err.response?.status ?? 0;
-  //       this.saveLog({
-  //         profileId, url: logUrl, method: logMethod, externalStatus,
-  //         latencyMs: Date.now() - startTime, success: false, error: err.message,
-  //       }).catch(e => this.logger.error('Failed to save REST log', e));
-  //       throw new BadRequestException(err.response?.data?.message || 'External source error');
-  //     }
-  //   }
-  //   console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
-  //   console.log('DEBUG [ProxyService]: externalData keys:', Object.keys(externalData || {}));
-
-
-  //   if (options.rawResponse || options.skipMapping) {
-  //     this.saveLog({
-  //       profileId, url: logUrl, method: logMethod, externalStatus,
-  //       latencyMs: Date.now() - startTime, success: true,
-  //     }).catch(e => this.logger.error('Failed to save raw log', e));
-  //     return { raw: externalData, mapped: null, profile: profile.name };
-  //   }
-  //   // this.logger.debug("profile", profile?.name);
-  //   // this.logger.debug("externalData", { keys: Object.keys(externalData || {}) });
-
-  //   let mappedData: any;
-  //   try {
-  //     mappedData = MappingEngine.applyProfileTransform(externalData, profile.fieldMappings || []);
-  //     console.log('DEBUG [ProxyService]: mappedData keys:', Object.keys(mappedData || {}));
-  //   } catch (err) {
-  //     mappingError = err.message;
-  //     mappedData = externalData; // Fallback to raw on error
-  //   }
-  //   // this.logger.debug("mappedData", { keys: Object.keys(mappedData || {}) });
-  //   const latencyMs = Date.now() - startTime;
-  //   this.saveLog({
-  //     profileId, url: logUrl, method: logMethod, externalStatus,
-  //     latencyMs, success: !mappingError, error: mappingError,
-  //   }).catch(e => this.logger.error('Failed to save mapping log', e));
-
-  //   return {
-  //     data: mappedData ?? externalData,
-  //     profile: profile.name,
-  //     source: source.name,
-  //     externalStatus,
-  //     latencyMs,
-  //     ...(mappingError && { mappingError }),
-  //     raw: externalData,
-  //     mapped: mappedData,
-  //     rowCount: externalData.length,
-  //   };
-  // }
   async executeByProfile(profileId: string, options: ProxyRequestOptions = {}) {
-    const profile = await this.mappingsService.findProfileByIdentifier(profileId); // Supports id/name/internalPath
-
+    const profile = await this.mappingsService.findProfileByIdentifier(profileId);
     if (!profile.externalSource) {
       throw new BadRequestException('Profile has no external source configured');
     }
 
     const source = profile.externalSource;
-    const conn = source.connection;
-    const { headers: authHeaders, decisions: profileDecisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
-    // this.logger.debug(`Profile ${profileId} auth decisions: ${JSON.stringify(profileDecisions)}`);
-    // this.logger.debug(`Profile ${profileId} final auth headers: ${JSON.stringify(authHeaders)}`);
+    const conn = source.connection!;
 
-    const context = {
+    const interpContext = {
       body: options.body ?? {},
       query: options.queryParams ?? {},
       headers: options.headers ?? {},
     };
 
     let extraHeaders: Record<string, string> = {};
-    try { extraHeaders = source.headers ? this.interpolateObject(JSON.parse(source.headers), context) : {}; } catch { }
+    try { extraHeaders = source.headers ? this.interpolateObject(JSON.parse(source.headers), interpContext) : {}; } catch { }
 
     let defaultParams: Record<string, any> = {};
-    try { defaultParams = source.queryParams ? this.interpolateObject(JSON.parse(source.queryParams), context) : {}; } catch { }
+    try { defaultParams = source.queryParams ? this.interpolateObject(JSON.parse(source.queryParams), interpContext) : {}; } catch { }
 
-    const startTime = Date.now();
-    let externalData: any;
-    let externalStatus = 0;
-    let logUrl: string;
-    let logMethod: string;
-    let mappingError: string | null = null;
-    let response: any;
-
-    if (conn.type === ConnectionType.database) {
-      logMethod = 'QUERY';
-      logUrl = `db://${conn.name}/${source.name}`;
-      if (!source.dbQuery) {
-        throw new BadRequestException('dbQuery is required for database sources');
-      }
-
-      const dbType = this.dbRegistry.getDbType(conn.name);
-      const requestParams = { ...(options.queryParams ?? {}), ...(options.body ?? {}) };
-      const params = { ...defaultParams, ...requestParams };
-      const rawQueryMode = dbType === 'mongodb';
-
-      try {
-        externalData = await this.dbExecutor.execute(conn.name, source.dbQuery, params, dbType, rawQueryMode);
-        externalStatus = 200;
-      } catch (err: any) {
-        this.saveLog({
-          profileId,
-          url: logUrl,
-          method: logMethod,
-          externalStatus,
-          latencyMs: Date.now() - startTime,
-          success: false,
-          error: err.message,
-        }).catch(e => this.logger.error('Failed to save DB log', e));
-        throw new BadRequestException(err.message || 'Database source error');
-      }
-    } else {
-      logMethod = source.method;
-      const originalUrl = `${conn.baseUrl}${options.pathOverride ?? source.path ?? ''}`;
-      const url = this.interpolate(originalUrl, context);
-      logUrl = url;
-
-      const requestConfig: AxiosRequestConfig = {
-        method: source.method,
-        url,
-        headers: { ...authHeaders, ...extraHeaders },
-        params: { ...defaultParams, ...(options.queryParams ?? {}) },
-        timeout: 15000,
-      };
-
-      if (source.bodyTemplate) {
-        try {
-          const parsedTemplate = JSON.parse(source.bodyTemplate);
-          requestConfig.data = this.interpolateObject(parsedTemplate, context);
-        } catch {
-          requestConfig.data = this.interpolate(source.bodyTemplate, context);
-        }
-      } else if (options.body) {
-        const mappedBody = MappingEngine.applyReverseMappingProfile(options.body, profile);
-        requestConfig.data = mappedBody ?? options.body;
-      }
-
-      try {
-        response = await axios.request(requestConfig);
-        externalData = response.data;
-        externalStatus = response.status;
-      } catch (err: any) {
-        externalStatus = err.response?.status ?? 0;
-        this.saveLog({
-          profileId, url: logUrl, method: logMethod, externalStatus,
-          latencyMs: Date.now() - startTime, success: false, error: err.message,
-        }).catch(e => this.logger.error('Failed to save REST log', e));
-        throw new BadRequestException(err.response?.data?.message || 'External source error');
-      }
-    }
-
-    // console.log('DEBUG [ProxyService]: Profile:', profile.name, 'Mappings count:', profile.fieldMappings?.length || 0);
-    // console.log('DEBUG [ProxyService]: externalData keys:', Object.keys(externalData || {}));
-
-    if (options.rawResponse || options.skipMapping) {
-      this.saveLog({
-        profileId, url: logUrl, method: logMethod, externalStatus,
-        latencyMs: Date.now() - startTime, success: true,
-      }).catch(e => this.logger.error('Failed to save raw log', e));
-      return { raw: externalData, mapped: null, profile: profile.name };
-    }
-
-    let mappedData: any;
-    try {
-      mappedData = MappingEngine.applyProfileTransform(externalData, profile.fieldMappings || [], {
-        strictMode: profile.strictMode ?? true,
-        responseRootPath: profile.responseRootPath,
-        myResponseRootPath: profile.myResponseRootPath,
-      });
-      // console.log(`[ProxyService] Profile "${profile.name}" result:`, JSON.stringify(mappedData)?.slice(0, 300));
-    } catch (err) {
-      mappingError = err.message;
-      mappedData = externalData; // Fallback to raw on error
-    }
-
-    const latencyMs = Date.now() - startTime;
-    this.saveLog({
-      profileId, url: logUrl, method: logMethod, externalStatus,
-      latencyMs, success: !mappingError, error: mappingError,
-    }).catch(e => this.logger.error('Failed to save mapping log', e));
-
-    return {
-      success: response.status >= 200 && response.status < 400,
-      data: mappedData,
-      message: response.status >= 200 && response.status < 400 ? 'Success' : `Error: ${response.status}`
-
+    const config: ProxyConfig = {
+      method: source.method,
+      url: this.interpolate(`${conn.baseUrl}${options.pathOverride ?? source.path ?? ''}`, interpContext),
+      headers: extraHeaders,
+      params: { ...defaultParams, ...(options.queryParams ?? {}) },
+      data: options.body
+        ? MappingEngine.applyReverseMappingProfile(options.body, profile) ?? options.body
+        : undefined,
+      dbQuery: source.dbQuery,
+      ...(source.bodyTemplate && {
+        data: this.interpolateObject(JSON.parse(source.bodyTemplate), interpContext),
+      }),
     };
-  }
 
-  async executeByConnection(connectionId: string, options: ProxyRequestOptions & { path: string; method?: string }) {
-    const conn = await this.connectionsService.findOne(connectionId);
-    const { headers: authHeaders, decisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
-    // this.logger.debug(`Connection ${connectionId} auth decisions: ${JSON.stringify(decisions)}`);
-    // this.logger.debug(`Connection ${connectionId} final auth headers: ${JSON.stringify(authHeaders)}`);
-    const url = `${conn.baseUrl}${options.path}`;
-    const startTime = Date.now();
+    const mappingConfig: MappingConfig = {
+      fieldMappings: profile.fieldMappings || [],
+      strictMode: profile.strictMode ?? false,
+      responseRootPath: profile.responseRootPath,
+      myResponseRootPath: profile.myResponseRootPath,
+    };
 
-    try {
-      const response = await axios.request({
-        method: options.method ?? 'GET',
-        url,
-        headers: authHeaders,
-        params: options.queryParams,
-        data: options.body,
-        timeout: 15000,
-      });
-      const success = response.status >= 200 && response.status < 400;
-      return {
-        success,
-        data: response.data,
-        message: success ? 'Success' : `Error: ${response.status}`
-      };
-    } catch (err) {
-      throw new BadRequestException(`Proxy error: ${err.message}`);
-    }
+    const result = await this.executionEngine.execute(
+      conn,
+      config,
+      { identifier: profileId, logType: 'profile', profileId },
+      mappingConfig,
+      options.rawResponse || options.skipMapping,
+    );
+
+    const success = result.success && !result.mappingError;
+    return {
+      success,
+      data: success ? result.data : [],
+      message: success
+        ? 'Success'
+        : result.mappingError
+        ?? result.data?.message        // normalized error from external API
+        ?? `Error: ${result.externalStatus}`,
+    };
   }
 
   async executeByEndpoint(identifier: string, options: ProxyRequestOptions = {}) {
     const endpoint = await this.prisma.endpoint.findFirst({
-      where: {
-        OR: [
-          { id: identifier },
-          { name: identifier },
-          { internalPath: identifier }
-        ]
-      },
-      include: {
-        connection: true
-      },
+      where: { OR: [{ id: identifier }, { name: identifier }, { internalPath: identifier }] },
+      include: { connection: true },
     });
-    // this.logger.debug("Endpoint lookup", { identifier });
-    if (!endpoint) {
-      throw new BadRequestException(`Endpoint ${identifier} not found`);
-    }
 
-    const conn = endpoint!.connection!;
-    if (!conn) {
-      throw new BadRequestException('Endpoint connection missing');
-    }
+    if (!endpoint) throw new BadRequestException(`Endpoint ${identifier} not found`);
+    if (!endpoint.connection) throw new BadRequestException('Endpoint connection missing');
 
-    const startTime = Date.now();
+    const conn = endpoint.connection!;
+    const externalPath = this.replacePathParams(
+      endpoint.externalPath || '',
+      endpoint.pathParams,
+      options.pathOverride,
+      options,
+    );
 
-    // ── DATABASE endpoint ─────────────────────────────────────────────────────
-    if (conn.type === ConnectionType.database) {
-      if (!endpoint.databaseQuery) {
-        throw new BadRequestException('databaseQuery is required for DATABASE endpoints');
-      }
-
-      const params = { ...(options.queryParams ?? {}), ...(options.body ?? {}) };
-      const dbType = this.dbRegistry.getDbType(conn.name);
-      const rawQueryMode = dbType === 'mongodb';
-
-      let rows: any[];
-      let error: string | null = null;
-      try {
-        rows = await this.dbExecutor.execute(conn.name, endpoint.databaseQuery, params, dbType, rawQueryMode);
-      } catch (err) {
-        error = err.message;
-        await this.saveLog({
-          endpointId: identifier,
-          url: `db://${conn.name}`,
-          method: 'QUERY',
-          externalStatus: 0,
-          latencyMs: Date.now() - startTime,
-          success: false,
-          error,
-        }).catch(e => this.logger.error('Endpoint DB error log failed', e));
-        throw new BadRequestException(`DB query failed: ${error}`);
-      }
-
-      // Apply response schema mapping if present
-      let mappedData: any = rows;
-      // console.log("mapped", rows)
-      if (endpoint.responseSchema) {
-        const schema = typeof endpoint.responseSchema === 'string'
-          ? JSON.parse(endpoint.responseSchema)
-          : endpoint.responseSchema;
-        // console.log("schema", schema)
-        mappedData = Array.isArray(rows)
-          ? MappingEngine.schemaTransformArray(rows, schema)
-          : MappingEngine.schemaTransform(rows, schema);
-        // console.log("mappedData", mappedData)
-      }
-
-      const latencyMs = Date.now() - startTime;
-      await this.saveLog({
-        endpointId: identifier,
-        url: `db://${conn.name}`,
-        method: 'QUERY',
-        externalStatus: 200,
-        latencyMs,
-        success: true,
-      }).catch(e => this.logger.error('Endpoint DB success log failed', e));
-
-      return {
-        success: true,
-        data: mappedData,
-        message: 'Success'
-      };
-    }
-
-    // ── REST endpoint ──────────────────────────────────────────────────────────
-    const { headers: authHeaders, decisions: endpointDecisions } = this.connectionsService.buildHeaders(conn, options.headers ?? {});
-    // console.log("authHeaders", authHeaders,conn, options);  
-
-    // this.logger.debug(`Endpoint ${identifier} auth decisions: ${JSON.stringify(endpointDecisions)}`);
-    // this.logger.debug(`Endpoint ${identifier} final auth headers: ${JSON.stringify(authHeaders)}`);
-    const url = `${conn.baseUrl}${endpoint.externalPath}`;
-
-    const requestConfig: AxiosRequestConfig = {
+    const config: ProxyConfig = {
       method: endpoint.method,
-      url,
-      headers: authHeaders,
+      url: `${conn.baseUrl}${externalPath}`,
+      headers: options.headers,
       params: options.queryParams ?? {},
       data: options.body,
-      timeout: 15000,
+      dbQuery: endpoint.databaseQuery,
+      responseSchema: endpoint.responseSchema
+        ? (typeof endpoint.responseSchema === 'string' || typeof endpoint.responseSchema === 'object'
+          ? endpoint.responseSchema
+          : undefined)
+        : undefined,
+    };
+    // console.log(config);
+
+    const mappingConfig: MappingConfig = {
+      responseSchema: config.responseSchema,
     };
 
-    let externalData: any;
-    try {
-      const response = await axios.request(requestConfig);
-      externalData = response.data;
-      const latencyMs = Date.now() - startTime;
+    const result = await this.executionEngine.execute(
+      conn,
+      config,
+      { identifier, logType: 'endpoint', endpointId: identifier },
+      mappingConfig,
+    );
+    console.log("res", result);
 
-      await this.saveLog({
-        endpointId: identifier,
-        url,
-        method: endpoint.method,
-        externalStatus: response.status,
-        latencyMs,
-        success: true,
-      }).catch(e => this.logger.error('Endpoint REST success log failed', e));
+    const success = result.success;
+    return {
+      success,
+      data: success ? result.data ? result.data : result.raw : [],
+      message: success
+        ? result.data?.message || 'Success'
+        : result?.raw?.message             // normalized error from external API
+        ?? `Error: ${result.externalStatus}`,
+    };
+  }
 
-      let mappedData = externalData;
-      if (endpoint.responseSchema) {
-        // console.log('[DEBUG REST] externalData keys:', Object.keys(externalData || {}), 'sample:', JSON.stringify(externalData)?.slice(0, 500));
-        
-        const schema = typeof endpoint.responseSchema === 'string'
-          ? JSON.parse(endpoint.responseSchema)
-          : endpoint.responseSchema;
-        // console.log("schema", schema)
-        mappedData = Array.isArray(externalData)
-          ? MappingEngine.schemaTransformArray(externalData, schema)
-          : MappingEngine.schemaTransform(externalData, schema);
-        // console.log("[DEBUG REST] mappedData keys:", Object.keys(mappedData || {}), 'sample:', JSON.stringify(mappedData)?.slice(0, 500));
+  async executeByConnection(connectionId: string, options: ProxyRequestOptions & { path: string }) {
+    const conn = await this.connectionsService.findOne(connectionId);
+    if (!options.path) throw new BadRequestException('path required');
 
-        // Fallback if transform empty but raw has data
-        if (endpoint.responseSchema && Object.keys(mappedData || {}).length === 0 && Object.keys(externalData || {}).length > 0) {
-          console.warn('[Proxy REST] Schema transform empty → fallback to raw');
-          mappedData = externalData;
-        }
-      }
+    const config: ProxyConfig = {
+      method: options.method ?? 'GET',
+      url: `${conn.baseUrl}${options.path}`,
+      headers: options.headers,
+      params: options.queryParams,
+      data: options.body,
+    };
 
-      // console.log("MD final", mappedData)
+    const result = await this.executionEngine.execute(
+      conn,
+      config,
+      { identifier: connectionId, logType: 'connection', connectionId },
+    );
 
-      return {
-        success: response.status >= 200 && response.status < 400,
-        data: mappedData,
-        message: response.status >= 200 && response.status < 400 ? 'Success' : `Error: ${response.status}`
-      };
-    } catch (err: any) {
-      const latencyMs = Date.now() - startTime;
-      const externalStatus = err.response?.status ?? 0;
-
-      await this.saveLog({
-        endpointId: identifier,
-        url,
-        method: endpoint.method,
-        externalStatus,
-        latencyMs,
-        success: false,
-        error: err.message,
-      }).catch(e => this.logger.error('Endpoint REST error log failed', e));
-
-      throw new BadRequestException(`Endpoint execution failed: ${err.response?.data?.message || err.message}`);
-    }
+    const success = result.success;
+    return {
+      success,
+      data: success ? result.data : [],
+      message: success
+        ? 'Success'
+        : result.data?.message             // normalized error from external API
+        ?? `Error: ${result.externalStatus}`,
+    };
   }
 
   async test(type: 'profile' | 'endpoint' | 'connection', identifier: string, options: ProxyRequestOptions = {}) {
-    const startTime = performance.now();
-    let result: any;
     try {
+      let result: any;
       switch (type) {
-        case 'profile':
-          result = await this.executeByProfile(identifier, options);
-          break;
-        case 'endpoint':
-          result = await this.executeByEndpoint(identifier, options);
-          break;
+        case 'profile': result = await this.executeByProfile(identifier, options); break;
+        case 'endpoint': result = await this.executeByEndpoint(identifier, options); break;
         case 'connection':
-          if (!options?.path) {
-            throw new BadRequestException('path required for connection tests');
-          }
+          if (!options.path) throw new BadRequestException('path required for connection tests');
           result = await this.executeByConnection(identifier, options as any);
           break;
-        default:
-          throw new BadRequestException(`Unknown test type: ${type}`);
+        default: throw new BadRequestException(`Unknown test type: ${type}`);
       }
-      const success = (result.externalStatus >= 200 && result.externalStatus < 400) && !result?.mappingError;
-      return {
-        success,
-        data: result.mapped || result.raw || result.data,
-        message: success ? 'Success' : (result.mappingError || `Status: ${result.externalStatus}`)
-      };
+
+      return result;
+
     } catch (err: any) {
-      const latencyMs = Math.round(performance.now() - startTime);
-      return {
-        success: false,
-        data: null,
-        message: err.message
-      };
+      return { success: false, data: null, message: err.message, status: 0, latencyMs: 0 };
     }
+  }
+
+  async generateSchema(type: 'profile' | 'endpoint' | 'connection', identifier: string, options: ProxyRequestOptions = {}) {
+    const testResult = await this.test(type, identifier, { ...options, skipMapping: true });
+
+    if (!testResult.success || !testResult.data) {
+      throw new BadRequestException(`Test failed: ${(testResult as any).message}`);
+    }
+
+    const flatSchema: SchemaField[] = inferRequestSchema(testResult.data);
+    const schemaDefinition = buildSchemaDefinition(flatSchema);
+    const method = options.method || 'GET';
+    const requestTemplate = ['POST', 'PUT', 'PATCH'].includes(method)
+      ? generateBodyTemplate(flatSchema, method as any)
+      : null;
+
+    return {
+      success: true,
+      flatSchema,
+      schemaDefinition,
+      requestTemplate,
+      sampleData: Array.isArray(testResult.data) ? testResult.data.slice(0, 3) : testResult.data,
+      fieldCount: flatSchema.length,
+      info: `${flatSchema.length} fields inferred`,
+    };
   }
 
   async getLogs(profileId?: string) {
     return this.prisma.proxyLog.findMany({
-      where: profileId ? { profileId } : undefined,
+      where: profileId ? { profileId } : {},
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
   }
 
-  private async saveLog(data: Partial<ProxyLog>) {
-    return this.prisma.proxyLog.create({
-      data: {
-        ...data,
-        createdAt: new Date(),
-      }
-    });
+  private replacePathParams(path: string, endpointPathParams: any, pathOverride?: string, options?: ProxyRequestOptions): string {
+    if (!pathOverride && !endpointPathParams) return path;
+
+    let paramNames: string[] = [];
+    if (Array.isArray(endpointPathParams)) paramNames = endpointPathParams;
+    else if (typeof endpointPathParams === 'string') paramNames = [endpointPathParams];
+    else if (endpointPathParams?.params && Array.isArray(endpointPathParams.params)) paramNames = endpointPathParams.params;
+
+    const namedParams = options?.pathParams || {};
+
+    if (pathOverride) {
+      const baseSegments = path.split('/').filter(Boolean);
+      const overrideSegments = pathOverride.split('/').filter(Boolean);
+      const resultSegments = baseSegments.map((seg, i) => {
+        if (seg.startsWith(':') && paramNames[i] && overrideSegments[i]) return overrideSegments[i];
+        if (seg.startsWith(':') && seg.slice(1) in namedParams) return String(namedParams[seg.slice(1)]);
+        return seg;
+      });
+      return '/' + resultSegments.join('/');
+    }
+
+    let finalPath = path;
+    for (const [key, value] of Object.entries(namedParams)) {
+      finalPath = finalPath.replace(new RegExp(`:${key}|\\{${key}\\}`, 'g'), String(value));
+    }
+    return finalPath;
   }
 
   private interpolate(template: string, context: any): string {
     if (typeof template !== 'string') return template;
-    const exactMatch = template.match(/^\{([\w.\[\]]+)\}$/);
-    if (exactMatch) {
-      const val = MappingEngine.getNestedValue(context, exactMatch[1]);
+    const exact = template.match(/^\{([\w.\[\]]+)\}$/);
+    if (exact) {
+      const val = MappingEngine.getNestedValue(context, exact[1]);
       return val !== undefined ? val : template;
     }
     return template.replace(/\{([\w.\[\]]+)\}/g, (match, key) => {
@@ -567,9 +276,7 @@ export class ProxyService {
     if (Array.isArray(obj)) return obj.map(item => this.interpolateObject(item, context));
     if (typeof obj === 'object') {
       const result: any = {};
-      for (const key of Object.keys(obj)) {
-        result[key] = this.interpolateObject(obj[key], context);
-      }
+      for (const key of Object.keys(obj)) result[key] = this.interpolateObject(obj[key], context);
       return result;
     }
     return obj;
